@@ -42,9 +42,7 @@ static class SoundDebug
 		long minSize = long.MaxValue;
 		foreach ( var e in cache.Entries.Where( e => e.Name.EndsWith( ".wem" ) ) )
 		{
-			Span<byte> head = stackalloc byte[0x30];
-			var data = cache.Read( e with { Size = Math.Min( e.Size, 0x30 ) } );
-			data.CopyTo( head );
+			var data = cache.Read( e, 0, (int)Math.Min( e.Size, 0x30 ) );
 			var magic = System.Text.Encoding.ASCII.GetString( data, 0, 4 );
 			var tag = magic == "RIFF" || magic == "RIFX" ? BinaryPrimitives.ReadUInt16LittleEndian( data.AsSpan( 0x14 ) ) : (ushort)0;
 			var ch = magic == "RIFF" ? BinaryPrimitives.ReadUInt16LittleEndian( data.AsSpan( 0x16 ) ) : 0;
