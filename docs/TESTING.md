@@ -55,3 +55,9 @@ Run through the sbox MCP in play mode (`tw3_model`, `tw3_modelsweep`, `tw3_matin
 - The editor Asset Browser's **Mounts** section has not been checked by eye (the MCP cannot see mounted assets).
 - `SoundFile.Duration` is unusable for mounted sounds, so engine-side lengths are unchecked (lengths were verified offline).
 - Array mip levels cannot be tested because arrays are uploaded with one mip.
+
+## Phase 4 live re-test (2026-10-02, after the loader fixes)
+- Editor starts cleanly with `tw3_standard.shader` + `.shader_c` in the mount folder; `Material.Create( "x", "shaders/tw3_standard.shader" )` gave no error with the test project's copy removed, so the mount's shader is found.
+- **Verified live:** the Skellige building (solid walls, stone/wood/thatch textures), fountain (grey stone), a hanging merchant sign (salamander emblem upright, so UV orientation is right) and a signpost all render correctly; the triangle winding swap and `g_tColor`/`g_tNormal` are right. A far view (~2,900 units) keeps the building intact.
+- `tw3_modelsweep 500`: 510 sampled, 375 ok, 135 failed (failure causes not yet tallied; earlier samples were only skinned/empty meshes).
+- Not yet done: `MeshLoader` still uses the stock complex shader (move to `tw3_standard`), normal-map channel layout check, confirming LODs actually switch.
