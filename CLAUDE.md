@@ -21,6 +21,11 @@ The plan with phases and status is at `C:\Users\Rexami\.claude\plans\i-want-to-c
 8. **Never save the test scene** (`tw3_editor_test`), and delete test objects you create. Don't edit `.claude\settings.local.json` or other config.
 9. Report outcomes faithfully: if a test failed or a step was skipped, say so with the output. Don't claim audio was heard or UI was checked when it was not.
 
+## Git
+Local repo on `main`, no remote yet. The repo-local identity is the user's GitHub one (`Claw256 <31168189+Claw256@users.noreply.github.com>`); do not change it and do not use any other email.
+Commit only when asked. Keep commits logical and in dependency order so each one builds (we check by building each commit in a temporary `git worktree`). End commit messages with the
+`Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>` trailer. `.gitignore` blocks game data (bundles, caches, wem, xbm and so on): never force-add any.
+
 ## Workflow
 Offline first (`Tw3.Tool`, see `docs\TOOLS.md`), then deploy and test live through the sbox MCP (`docs\TESTING.md`). The sbox MCP server must be connected (`claude mcp add --transport http sbox http://127.0.0.1:7269/mcp`, then `/mcp`)
 and the editor open with `tw3_editor_test`. Build `Tw3.Tool` from a private copy if a background agent may be running it.
