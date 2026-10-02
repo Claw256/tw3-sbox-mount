@@ -18,6 +18,13 @@ If another process (for example a background subagent) is running the tool, the 
 | `exts` | File counts by extension over all bundles, plus `.xbm` statistics. |
 | `cat <path> [out]` | Hex dump (or save) a file from the bundles. |
 | `xbm-info <path>`, `xbm-scan` | Parse one or all 14,967 `.xbm`; `xbm-scan` also builds the compression-to-format table and reports inline-pixel outcomes. |
+| `ls <substring> [max]` | List bundle paths containing the substring, smallest first, with sizes. |
+| `cr2w-dump <path>` | Typed property tree of every chunk of a CR2W file, plus imports, buffers and the bytes left after the property list. |
+| `cr2w-sweep <ext>` | Parse every file of an extension (`.w2mesh`, `.w2mi`, `.w2mg`, `.w2ent`, ...); report failures, chunk types, and property types the reader leaves raw (with one hex example each). |
+| `mesh-sweep [n]` | Parse every `.w2mesh`, load its `.buffer`, and check stream bounds, indices, positions, material ids; tallies winding and rebuilt normals. |
+| `mesh-info <path>`, `rc-table <path>`, `rc-dump <path> <row> <rows>` | Chunk table, stream offsets and normal statistics of one mesh; raw `renderChunks` decoding while investigating the layout. |
+| `mesh-png <path> <out.png>`, `mesh-obj <path> <out.obj>` | Software render (front, side, top) or OBJ export of a mesh's first LOD, to check geometry without the engine. |
+| `mat-dump <path>`, `mat-sweep <ext>` | Material parameters of one file; tally of base materials and parameter names/types over all files of an extension. |
 | `tex-sweep` | Inflate every texture in `texture.cache` (25,486; a few minutes). |
 | `tex-png <name or fmt:XX[:n]> <out.png>` | Decode one 2D texture (BC1, BC3, RGBA8) to a PNG for viewing. |
 | `tex-list <ext>` | Cache entries whose name ends with `<ext>`: format, size, mips, slices, hash. |
@@ -43,6 +50,9 @@ Run through the MCP `console_command` tool, then read results with `read_console
 | `tw3_tex <path>` | Load a mounted texture and log size, mips and image format. Paths are relative to `mount://witcher3/`, e.g. `environment/.../cave_single_rocks.xbm`. |
 | `tw3_texsweep <n> [filter]` | Load every n-th registered texture whose path contains `filter` and tally formats and failures (cube/array shown as `FORMATxN`). |
 | `tw3_show <path> [x y z]` | Drop a sprite using a mounted 2D texture into the **active (play-mode) scene**, for screenshots. |
+| `tw3_shadertest [shader path]` | Experiment: `Material.Create` with a shader path (used to show that a dropped-in `.shader` does not compile). |
+| `tw3_model <path.w2mesh> [x y z yaw]` | Spawn a mounted mesh with a `ModelRenderer` in the **active (play-mode) scene** and log bounds and material count. |
+| `tw3_modelsweep <n> [filter]` | Load every n-th registered model and count valid ones. (Skinned meshes are expected to fail until phase 5; they register but throw when loaded.) |
 | `tw3_cubecheck <n> [filter]`, `tw3_cubemeans <path>` | Read back RGBA8 (or R16F) cubes at every mip and compare with offline numbers. |
 | `tw3_layout cube\|array` | Experiment: find the engine's byte order for cube/array data with unique colours per face and mip. |
 | `tw3_r16test`, `tw3_pcmtest` | Experiments: R16F readback behaviour; PCM sound creation at various lengths and channel counts. |

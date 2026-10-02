@@ -1,7 +1,7 @@
 # CLAUDE.md — The Witcher 3 mount for s&box
 
 A local-only s&box game mount that converts the user's own Witcher 3 (Remastered, Steam app 292030) assets at runtime in pure C#. Read `README.md` first, then the doc you need under `docs\`.
-The plan with phases and status is at `C:\Users\Rexami\.claude\plans\i-want-to-create-crispy-reef.md`. Phases 1-3 (archives, textures, sound) are done; phase 4 (meshes) is next.
+The plan with phases and status is at `C:\Users\Rexami\.claude\plans\i-want-to-create-crispy-reef.md`. Phases 1-3 (archives, textures, sound) are done; phase 4 (meshes) is built offline and awaits live testing.
 
 ## Paths
 - Mount source: this folder. Deploys to `D:\Games\Steam\steamapps\common\sbox\mount\witcher3\` on build (`DeployToSbox`).

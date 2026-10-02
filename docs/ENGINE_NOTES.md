@@ -10,7 +10,9 @@ The public source (`C:\Users\Rexami\Documents\s&box projects\sbox-public`) is a 
 - The mount is compiled **against the installed DLLs** (`bin\managed\Sandbox.{Engine,System,Filesystem,Mounting}.dll`, `Private=false`) so it always matches the running build.
   `Tw3.Core` is compiled in as linked source, because the loader only resolves `witcher3.dll` (no dependency DLLs).
 - `mount\<name>\assets` becomes the asset path `mnt_<name>`; custom `.shader` files would go in `mount\<name>\Assets\shaders\` (the install's other mounts ship a `.shader_c` beside each `.shader`).
-  **Whether a dropped-in `.shader` compiles in the retail install is unknown** and is the first thing to test in phase 4.
+  **A dropped-in `.shader` does not compile by itself in the retail install** (tested live 2026-10-02: a copy of quake's `simple_color.shader` placed in `mount\witcher3\Assets\shaders\` produced no `.shader_c` after 20 s;
+  `Material.Create( "x", "shaders/tw3_probe.shader" )` logged `Error loading resource file "shaders/tw3_probe.shader_c" (ERROR_FILEOPEN: File not found)`, while the same call for the quake mount's precompiled `shaders/simple_color.shader` logged nothing).
+  Not tried: restarting the editor with the shader already in place. Plan: use stock engine shaders and map Witcher 3 inputs onto them.
 - Resource paths: `mount://witcher3/<path>` with a forced engine extension (`.vtex`, `.vsnd`, `.vmdl`, `.vmat`, `.scene`, `.prefab`) appended, e.g.
   `mount://witcher3/environment/terrain_surroundings/common/textures/cave_single_rocks.xbm.vtex`.
 - `Initialize` must set `IsInstalled`; `Mount` registers one `ResourceLoader` per asset with `context.Add(type, path, loader)`; decoding happens lazily in the loader's `Load()` on the **main thread**.

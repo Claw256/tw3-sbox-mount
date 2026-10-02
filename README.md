@@ -9,7 +9,7 @@ It reads the install in place and stores nothing. Goal: textures, models, sounds
 | 1. Archives (bundles) | **Done, verified.** All 365,866 entries across 31 bundles decompress and match their CRC32. |
 | 2. Textures | **Done, verified live.** 26,358 textures: 2D, cube maps, texture arrays (mip 0 only), and 872 `.xbm` with inline pixels. |
 | 3. Sound | **Done, verified live** (never listened to). 26,933 sounds from loose `.wem` files and Wwise soundbanks: Vorbis, Opus and PTADPCM. |
-| 4. CR2W meshes and models | Not started. Container reader exists (`Cr2wFile`). First step: check whether a dropped-in `.shader` compiles in the retail install. |
+| 4. CR2W meshes and models | **Offline done, live untested.** Typed CR2W reader parses all 52,302 meshes, instances, graphs and entities; static `.w2mesh` geometry decodes (19,674 clean, plus position-only proxies); the mount registers 26,496 meshes. Skinned meshes (6,730) wait for phase 5. A dropped-in `.shader` does not compile, so materials use the stock complex shader. Not yet loaded in the engine. |
 | 5. Skinned meshes, rigs, animations | Not started. |
 | 6. World (terrain, layers, foliage, collision) | Not started. |
 | 7. Geralt gameplay | Not started. |

@@ -97,9 +97,44 @@ version, mapping family. A `seek` chunk holds one u16 per packet size; the data 
 All 69 files are in `fx_haptic.bnk`, stereo, 2000 Hz (haptic effects), blockAlign 0x48 (0x24 per channel). Frame: s16 hist2, s16 hist1, u8 step index, then 4-bit samples (low nibble first). **No independent decoder was available**: correctness
 rests on a port of vgmstream plus plausibility checks (zero-crossing rate, smooth continuity across frame boundaries). The 0x104-byte frame size is implemented but never exercised.
 
+## CR2W property values (typed reader) — `CR2W/Cr2wFile.cs`, `CR2W/Cr2wValue.cs`
+Verified: `Cr2wReader.ReadChunk` parses **every** chunk of all 26,496 `.w2mesh`, 1,230 `.w2mi`, 678 `.w2mg` and 24,098 `.w2ent` (1,131,000 chunks in the entities) with 0 failures and exact length consumption
+(`Tw3.Tool cr2w-sweep <ext>`).
+- Tables: imports are 8 bytes each (u32 string offset, u16 class name, u16 flags); buffers are 24 bytes each (u32 flags, u32 index, u32 offset, u32 disk size, u32 memory size, u32 crc).
+- A **struct** (and a chunk body) is one leading byte, a property list and a `u16 0` terminator. Properties with default values are omitted. Vector, Box and similar are plain structs (X/Y/Z/W float properties).
+- **Array** `array:N,M,<element type>`: u32 count, then the elements (struct elements again start with the leading byte). `N,M` are not counts.
+- **Handle** `handle:X` i32: negative = import `-h` (1-based), positive = chunk `h-1` of the same file. **Soft handle** `soft:X`: u16, 1-based import index, 0 = none. `ptr:X`: i32 chunk reference.
+- **Enum** `E...`: one u16 name index; a flag set (`EDrawableFlags`, `ELightChannel`, ...) is a list of name indices ended by `u16 0`. Custom enums without the E prefix are a single name index too. `CName`: u16 name index.
+- **String**: first byte bit 7 = 8-bit characters (clear = UTF-16), bit 6 = a second length byte follows (7 more bits), low 6 bits = length. Every String in the entity sweep fits (UTF-16 never occurs there, so that branch is unexercised).
+- `CGUID` 16 bytes; `IdTag` flag byte + GUID; `EntityHandle` 2 bytes + GUID (the two bytes are unexplained); `LocalizedString` u32 id; `TagList` u8 count + name indices;
+  `EngineTransform` flag byte (1 translation, 2 rotation, 4 scale) then 3 floats per part present; `SharedDataBuffer` u32 length + bytes (an embedded CR2W file); `DeferredDataBuffer` u16, a 1-based index into the buffer table.
+- `CPhysicalCollision`: u32 (always 2), u8 count, that many name indices, two u64 masks. Fits all 360 occurrences; meaning unknown.
+- **Not decoded:** `SAppearanceAttachment` arrays (4,814 occurrences in `CAppearanceComponent`): elements are property lists with extra bytes between them that were not worked out. Left as raw bytes.
+- A `CMaterialInstance` chunk is followed by a parameter list (read by `ReadParameters`): u32 count, then entries of u32 size (counting itself), u16 name, u16 type, value.
+
+## .w2mesh (CMesh), static meshes — `Formats/W2Mesh.cs`
+Verified on all 26,496 files (`Tw3.Tool mesh-sweep`): 19,674 non-skinned meshes with real geometry pass every check (streams inside the vertex buffer, indices inside the index buffer and below the chunk's vertex count, finite positions, buffer size equal to the buffer table entry);
+the rest are 6,730 skinned (skipped, phase 5), 92 with no geometry at all (`cookedData` has no `renderChunks`), and about 4,300 position-only proxies (shadow and merged-collision meshes, which load as plain geometry).
+The geometry of three meshes (building, fountain, hanging corpse) was also rendered offline (`mesh-png`) and looks right.
+- Properties: `materials` (handles), `boundingBox`, `chunks` (SMeshChunkPacked: materialID, numVertices, numIndices, firstVertex, firstIndex; defaults omitted), `cookedData` (SMeshCookedData).
+- `cookedData`: `renderLODs` (floats, distance in metres where each LOD starts), `renderChunks` (byte array, below), `renderBuffer` (deferred buffer index), `quantizationScale`/`quantizationOffset` (equal to the bounding box size and minimum),
+  `vertexBufferSize`, `indexBufferOffset`, `indexBufferSize`.
+- The geometry lives in the separate bundle file `<mesh path>.<buffer index>.buffer` (for example `...gen_ground_box.w2mesh.1.buffer`), size equal to the buffer table's memory size. Vertex data first, then (offset `indexBufferOffset`, 256-byte aligned) u16 indices.
+- **renderChunks:** one 37-byte entry per render chunk, then one extra byte. Some meshes have a one-byte entry count in front (framing is recognised by the array length). Entry:
+  `+0 LOD bit mask (bit n = LOD n), +1 u8 (2), +2/+6/+10 u32 byte offsets of the position, UV and normal/tangent streams in the vertex buffer, +14 8 zero bytes, +22 u8, +23 u32 byte offset of this chunk's indices (relative to indexBufferOffset), +27 u8 (0x1D), +28 u16 vertex count, +30 u32 index count, +34 u8 material id, +35 u16 big-endian flags (0x2721/0x2727 normal chunks)`.
+  The first `chunks`-count entries are the drawable chunks (their counts equal the `chunks` array); entries after them have only the position stream (offsets 1 and 2 are zero) and are shadow-only duplicates (flags 0x0002/0x0004). A few chunks have 0 vertices.
+- **Streams per chunk (all offsets 16-byte aligned):** positions 8 bytes per vertex = 4 x u16, `value / 65535 * scale + offset` (w unused); UVs 4 bytes per vertex = two half floats; normal and tangent 8 bytes per vertex = two u32, each 10:10:10:2 (x bits 0-9, y 10-19, z 20-29, mapped `v / 1023 * 2 - 1`).
+  Indices are u16 and **relative to the chunk's first vertex**; a chunk's triangles are indexed from 0. Units are metres, Z up.
+- **Winding (measured):** `cross( p1 - p0, p2 - p0 )` points *against* the stored vertex normals on 56.5 million triangles and with them on 72 thousand, so triangles are clockwise when seen from the front in a right-handed frame.
+- **Normals:** in about 2,800 meshes some vertices have a zero normal word (e.g. `0x5FF7FDFF`) with an odd second word, and 258 of those meshes reference such vertices from indices, so they are not just unused. The reader rebuilds those normals from the surrounding triangles
+  (`MeshGeometry.RepairedNormals`); why the data is zero there is unknown.
+- **Skinned meshes** (chunks with `vertexType`, `numBonesPerVertex`, `bonePositions`) use a different entry layout and are not decoded yet.
+- Materials: the mesh's `materials` array holds chunk handles to `CMaterialInstance` chunks inside the file (or imports of a `.w2mi`). Across all meshes: 39,233 instances; base materials are the `engine\materials\graphs\pbr_*.w2mg` family and some `.w2mi` files;
+  the parameters seen most are `Diffuse` and `Normal` (texture handles), `SpecularColor`, `RSpecBase`, `RSpecScale`, `Translucency`, `TintMask`, `DetailNormal`, `DetailTile` (`Tw3.Tool mat-sweep .w2mesh`).
+
 ## Not yet verified (research leads for later phases)
 These come from a literature survey, not from this repository's tests, and the bundle header research in the same survey was initially misread once, so **check each against real files before building on it**.
-- `.w2mesh` (CMesh): positions as 4x u16 dequantized with a scale and offset, UVs as half floats in a separate stream, normals/tangents in another, u16 indices, skin bone ids and weights as bytes, LOD by chunk. Materials from `.w2mi`/`.w2mg` referencing `.xbm`. Vertex data arrives as deferred buffers (`.buffer` files in `buffers.bundle`).
-- `.w2rig`, `.w2anims` (bitwise-compressed per-bone streams, 48-bit packed quaternions), `.w2ent` (entity templates, appearances, attachments).
+- `.w2mesh` skinned meshes (bone ids and weights, the extra vertex stream), `.w2mi`/`.w2mg` material graph semantics: see above for the static-mesh layout that is verified.
+- `.w2rig`, `.w2anims` (bitwise-compressed per-bone streams, 48-bit packed quaternions), `.w2ent` appearances and attachments (the property tree reads; its meaning is unverified).
 - `.w2w` worlds, `.w2l` layers, `.w2ter` terrain tiles (16-bit heightmaps, control maps), foliage (`.srt` SpeedTree), `collision.cache` (`CC3W` v11, PhysX cooked blobs), `.w3strings` (`RTSW`, XOR keyed), `enpc.w3speech` (`CPSW`).
 - `metadata.store` v7 (hash to bundle index) is not needed: the bundle TOCs give everything.

@@ -36,8 +36,12 @@ Expected console lines after the mount loads:
 - **Sound:** convert to Ogg and decode with `ffmpeg -v error -i x.ogg -f null -` (0 errors for all 863 loose Vorbis); `ffprobe` durations equal samples / rate; `-af astats` / `volumedetect` for level sanity.
 - **Textures:** `tex-png` and look at it; `bc-verify` against ffmpeg's DDS decoder; for cubes, contact sheets under each layout hypothesis, then compare the engine's readback to offline numbers.
 - **Containers:** check every consistency the format offers (sizes add up, tables end where the next begins, CRCs match) and sweep **all** files, not a sample.
+- **Meshes:** `mesh-sweep` (every non-skinned mesh, consistency checks), `mesh-png` and look at it (building, fountain and a hanging corpse were checked this way), winding measured against the stored normals over 56 million triangles.
+- **CR2W values:** `cr2w-sweep` requires every property value to consume its bytes exactly; types that do not fit stay raw and are tallied, so gaps are visible rather than silent.
 
 ## Known gaps in testing (be honest about these)
+- **Phase 4 models have not been loaded in the engine yet** (the editor needs a restart to load the new `witcher3.dll`). Unchecked live: axis conversion, triangle winding as the engine sees it, UV orientation, `Texture.Load` from inside a model loader, the stock `shaders/complex.shader` input names (`Color`, `Normal`), whether one engine `Mesh` can be added to several LODs, normal-map channel layout.
+- Geometry was checked offline only (consistency sweep plus software renders of four meshes).
 - Nobody has **listened** to any decoded audio. PTADPCM has no independent decoder to compare against.
 - The editor Asset Browser's **Mounts** section has not been checked by eye (the MCP cannot see mounted assets).
 - `SoundFile.Duration` is unusable for mounted sounds, so engine-side lengths are unchecked (lengths were verified offline).
