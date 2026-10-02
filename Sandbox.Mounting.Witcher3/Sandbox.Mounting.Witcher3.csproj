@@ -1,0 +1,63 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <AssemblyName>witcher3</AssemblyName>
+    <RootNamespace>Sandbox.Mounting.Witcher3</RootNamespace>
+    <VersionPrefix>0.1.0</VersionPrefix>
+    <TargetFramework>net10.0</TargetFramework>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <LangVersion>14</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <NoWarn>1701;1702;1591</NoWarn>
+
+    <!-- The installed s&box. Override with: dotnet build -p:SboxDir="X:\path\to\sbox" -->
+    <SboxDir Condition="'$(SboxDir)' == ''">D:\Games\Steam\steamapps\common\sbox</SboxDir>
+    <DeployToSbox Condition="'$(DeployToSbox)' == ''">true</DeployToSbox>
+  </PropertyGroup>
+
+  <!-- Compile against the installed engine so the mount always matches the build it runs in. -->
+  <ItemGroup>
+    <Reference Include="Sandbox.Engine">
+      <HintPath>$(SboxDir)\bin\managed\Sandbox.Engine.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Sandbox.System">
+      <HintPath>$(SboxDir)\bin\managed\Sandbox.System.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Sandbox.Filesystem">
+      <HintPath>$(SboxDir)\bin\managed\Sandbox.Filesystem.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Sandbox.Mounting">
+      <HintPath>$(SboxDir)\bin\managed\Sandbox.Mounting.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+  <!-- Format code is shared source, not a second DLL: the mount loader only resolves witcher3.dll. -->
+  <ItemGroup>
+    <Compile Include="..\Tw3.Core\**\*.cs" Exclude="..\Tw3.Core\obj\**;..\Tw3.Core\bin\**" LinkBase="Tw3.Core" />
+  </ItemGroup>
+
+  <!-- Wwise strips Vorbis codebooks into a shared library (ww2ogg project, BSD-3-Clause); see CodebookLibrary.cs. -->
+  <ItemGroup>
+    <EmbeddedResource Include="..\Tw3.Core\Audio\packed_codebooks_aoTuV_603.bin" LogicalName="packed_codebooks_aoTuV_603.bin" />
+  </ItemGroup>
+
+  <Target Name="DeployToSbox" AfterTargets="Build" Condition="'$(DeployToSbox)' == 'true'">
+    <PropertyGroup>
+      <MountDir>$(SboxDir)\mount\witcher3</MountDir>
+    </PropertyGroup>
+    <ItemGroup>
+      <MountAssets Include="$(MSBuildProjectDirectory)\Assets\**\*" />
+    </ItemGroup>
+    <MakeDir Directories="$(MountDir)" />
+    <Copy SourceFiles="$(OutputPath)witcher3.dll" DestinationFolder="$(MountDir)" />
+    <Copy SourceFiles="@(MountAssets)" DestinationFiles="@(MountAssets->'$(MountDir)\Assets\%(RecursiveDir)%(Filename)%(Extension)')" />
+    <Message Importance="high" Text="Deployed witcher3 mount to $(MountDir)" />
+  </Target>
+
+</Project>
