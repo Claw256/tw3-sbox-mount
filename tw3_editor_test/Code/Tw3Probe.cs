@@ -358,6 +358,14 @@ public static class Tw3Probe
 		Log.Info( $"tw3_pcmtest: {string.Join( "  ", results )}" );
 	}
 
+	/// <summary>tw3_shadertest path - tries Material.Create with a shader path (phase 4 shader question).</summary>
+	[ConCmd( "tw3_shadertest" )]
+	public static void ShaderTest( string path = "shaders/tw3_probe.shader" )
+	{
+		var mat = Material.Create( "tw3_probe", path );
+		Log.Info( $"tw3_shadertest: {path} -> {(mat is null || !mat.IsValid() ? "null/invalid" : "ok")}" );
+	}
+
 	/// <summary>tw3_show x.xbm [x y z] - drops a fullbright sprite of a mounted texture into the active scene.</summary>
 	[ConCmd( "tw3_show" )]
 	public static void Show( string path, float x = 0, float y = 0, float z = 64 )
@@ -425,5 +433,66 @@ public static class Tw3Probe
 		}
 
 		Log.Info( $"tw3_texsweep[{filter}]: {all.Count} registered, sampled every {step}: ok={ok} failed={bad} formats=[{string.Join( ", ", formats.Select( f => $"{f.Key}:{f.Value}" ) )}]" );
+	}
+
+	/// <summary>tw3_model path.w2mesh [x y z yaw] - spawns a mounted mesh (play mode) with a ModelRenderer.</summary>
+	[ConCmd( "tw3_model" )]
+	public static void ShowModel( string path, float x = 0, float y = 0, float z = 0, float yaw = 0 )
+	{
+		var full = $"mount://witcher3/{path.Trim( '/' )}";
+		if ( !full.EndsWith( ".vmdl" ) ) full += ".vmdl";
+
+		var model = Model.Load( full );
+		if ( model is null || !model.IsValid() || model.IsError )
+		{
+			Log.Warning( $"tw3_model: couldn't load {full}" );
+			return;
+		}
+
+		var scene = Game.ActiveScene;
+		if ( scene is null )
+		{
+			Log.Warning( "tw3_model: no active scene" );
+			return;
+		}
+
+		var go = scene.CreateObject();
+		go.Name = "tw3_model";
+		go.WorldPosition = new Vector3( x, y, z );
+		go.WorldRotation = Rotation.FromYaw( yaw );
+		var renderer = go.Components.Create<ModelRenderer>();
+		renderer.Model = model;
+
+		Log.Info( $"tw3_model: placed {full} bounds {model.Bounds.Mins}..{model.Bounds.Maxs} materials={model.Materials.Count()} at {go.WorldPosition}" );
+	}
+
+	/// <summary>tw3_modelsweep 300 [filter] - loads evenly spaced samples of the mount's models and counts valid ones.</summary>
+	[ConCmd( "tw3_modelsweep" )]
+	public static void ModelSweep( int samples = 300, string filter = "" )
+	{
+		var mount = Sandbox.Mounting.Directory.Get( "witcher3" );
+		if ( mount is null || !mount.IsMounted )
+		{
+			Log.Warning( "tw3_modelsweep: witcher3 isn't mounted" );
+			return;
+		}
+
+		var all = mount.GetAll( Sandbox.Mounting.ResourceType.Model ).Where( r => filter == "" || r.Path.Contains( filter, StringComparison.OrdinalIgnoreCase ) ).ToList();
+		var step = Math.Max( 1, all.Count / Math.Max( 1, samples ) );
+		int ok = 0, bad = 0, tris = 0;
+
+		for ( var i = 0; i < all.Count; i += step )
+		{
+			var model = Model.Load( all[i].Path );
+			if ( model is null || !model.IsValid() || model.IsError )
+			{
+				if ( ++bad <= 15 ) Log.Warning( $"tw3_modelsweep: FAIL {all[i].Path}" );
+				continue;
+			}
+
+			ok++;
+		}
+
+		Log.Info( $"tw3_modelsweep[{filter}]: {all.Count} registered, sampled every {step}: ok={ok} failed={bad}" );
 	}
 }

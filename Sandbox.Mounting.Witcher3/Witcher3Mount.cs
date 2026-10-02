@@ -84,6 +84,19 @@ public class Witcher3Mount : BaseGameMount
 
 		RegisterSounds( context );
 
+		// Static meshes: one lazy Model loader per .w2mesh (skinned and position-only meshes register too and fail when loaded).
+		var meshes = 0;
+		foreach ( var (path, file) in _index.Files )
+		{
+			if ( !path.EndsWith( ".w2mesh", StringComparison.OrdinalIgnoreCase ) )
+				continue;
+
+			context.Add( ResourceType.Model, path, new MeshLoader( file ) );
+			meshes++;
+		}
+
+		Log.Info( $"Registered {meshes} .w2mesh models" );
+
 		// Phase 1 test registration: the 220 files in xml.bundle, as plain text.
 		var xml = _index.Bundles.FirstOrDefault( b => Path.GetFileName( b.Path ).Equals( "xml.bundle", StringComparison.OrdinalIgnoreCase ) );
 		if ( xml is not null )
