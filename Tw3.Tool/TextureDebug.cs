@@ -461,7 +461,7 @@ static class TextureDebug
 		rgba[3] = 255;
 	}
 
-	static byte[] EncodePng( byte[] rgba, int width, int height )
+	internal static byte[] EncodePng( byte[] rgba, int width, int height )
 	{
 		var raw = new byte[(width * 4 + 1) * height];
 		for ( var y = 0; y < height; y++ )

@@ -50,6 +50,17 @@ if ( command == "xbm-info" )
 	Console.WriteLine( $"mips={x.Mips.Count}: " + string.Join( ", ", x.Mips.Select( m => $"{m.Width}x{m.Height}/pitch {m.Pitch}" ) ) + $"  resident={x.ResidentData.Length}" );
 	return 0;
 }
+if ( command == "ls" ) return Cr2wDebug.List( args[1], args.Length > 2 ? int.Parse( args[2] ) : 30 );
+if ( command == "rc-dump" ) return RenderChunkDebug.Run( args[1], int.Parse( args[2] ), int.Parse( args[3] ) );
+if ( command == "rc-table" ) return RenderChunkDebug2.Run( args[1] );
+if ( command == "cr2w-sweep" ) return Sweeps.Cr2w( args[1] );
+if ( command == "mesh-sweep" ) return Sweeps.Mesh( args.Length > 1 ? int.Parse( args[1] ) : int.MaxValue );
+if ( command == "mesh-info" ) return MeshInfo.Run( args[1] );
+if ( command == "mat-dump" ) return MatDebug.Run( args[1] );
+if ( command == "mat-sweep" ) return MatSweep.Run( args[1] );
+if ( command == "mesh-png" ) return MeshView.Png( args[1], args[2] );
+if ( command == "mesh-obj" ) return MeshView.Obj( args[1], args[2] );
+if ( command == "cr2w-dump" ) return Cr2wDebug.Dump( args[1] );
 if ( command == "xbm-scan" ) return XbmScan.Run( @"D:\Games\Steam\steamapps\common\The Witcher 3\content\content0\bundles", Path.Combine( content0, "texture.cache" ) );
 
 // Tw3.Tool exts               - file counts by extension across all bundles
