@@ -1,0 +1,172 @@
+﻿using System.Diagnostics;
+using Tw3.Archive;
+
+// Dev tool for inspecting and verifying a Witcher 3 install. Run from the workspace root
+// (some commands find Tw3.Core\Audio relative to the current directory). See docs\TOOLS.md for what each command does.
+//   Bundles:   scan, verify, dupes, exts, cat <path> [out], xbm-info <path>, xbm-scan
+//   Textures:  tex-sweep, tex-png, tex-list, tex-slices, tex-slice, tex-means, tex-cubelayouts, tex-cubesheet,
+//              tex-cubemeans, tex-halfmeans, tex-probe10, tex-probe10stats, bc-verify
+//   Sound:     snd-scan, snd-info, vorbis-scan, bank-scan, bank-prefetch, opus-scan/-wav/-dump, ptadpcm-scan/-wav/-dump
+
+var command = args.Length > 0 ? args[0] : "scan";
+var dir = args.Length > 1
+	? args[1]
+	: @"D:\Games\Steam\steamapps\common\The Witcher 3\content\content0\bundles";
+
+var content0 = @"D:\Games\Steam\steamapps\common\The Witcher 3\content\content0";
+
+// Tw3.Tool tex-sweep                  - inflate every texture in texture.cache
+// Tw3.Tool tex-png <name> <out.png>   - decode the first texture whose path contains <name>
+if ( command == "tex-sweep" ) return TextureDebug.Sweep( Path.Combine( content0, "texture.cache" ) );
+if ( command == "tex-png" ) return TextureDebug.DumpPng( Path.Combine( content0, "texture.cache" ), args[1], args[2] );
+
+if ( command == "tex-cubesheet" ) return TextureDebug.CubeSheets( Path.Combine( content0, "texture.cache" ), args[1], args[2] );
+if ( command == "tex-cubelayouts" ) return TextureDebug.CubeLayouts( Path.Combine( content0, "texture.cache" ) );
+if ( command == "bc-verify" ) return BcVerify.Run( Path.Combine( content0, "texture.cache" ), args[1], @"C:\ProgramData\chocolatey\bin\ffmpeg.exe" );
+if ( command == "tex-halfmeans" ) return TextureDebug.HalfMeans( Path.Combine( content0, "texture.cache" ), args[1] );
+if ( command == "tex-cubemeans" ) return TextureDebug.CubeMeans( Path.Combine( content0, "texture.cache" ), args[1] );
+if ( command == "tex-means" ) return TextureDebug.Means( Path.Combine( content0, "texture.cache" ), args[1] );
+if ( command == "tex-list" ) return TextureDebug.List( Path.Combine( content0, "texture.cache" ), args[1] );
+if ( command == "tex-probe10stats" ) return TextureDebug.Probe10Stats( Path.Combine( content0, "texture.cache" ) );
+if ( command == "tex-probe10" ) return TextureDebug.Probe10( Path.Combine( content0, "texture.cache" ), args[1] );
+if ( command == "tex-slice" ) return TextureDebug.DumpSlice( Path.Combine( content0, "texture.cache" ), args[1], int.Parse( args[2] ), args[3] );
+if ( command == "tex-slices" ) return SliceDebug.Run( Path.Combine( content0, "texture.cache" ) );
+
+if ( command == "vorbis-scan" ) return VorbisDebug.Scan( Path.Combine( content0, "soundspc.cache" ), Path.Combine( Directory.GetCurrentDirectory(), "Tw3.Core", "Audio" ), args.Length > 1 ? args[1] : null, args.Length > 2 && args[2] == "all" );
+if ( command == "bank-prefetch" ) return VorbisDebug.Prefetch( Path.Combine( content0, "soundspc.cache" ) );
+if ( command == "bank-scan" ) return VorbisDebug.BankScan( Path.Combine( content0, "soundspc.cache" ), Path.Combine( Directory.GetCurrentDirectory(), "Tw3.Core", "Audio" ) );
+if ( command == "ptadpcm-scan" ) return PtadpcmDebug.Scan( Path.Combine( content0, "soundspc.cache" ) );
+if ( command == "ptadpcm-wav" ) return PtadpcmDebug.Wav( Path.Combine( content0, "soundspc.cache" ), args[1], args[2], args[3] );
+if ( command == "ptadpcm-dump" ) return PtadpcmDebug.Dump( Path.Combine( content0, "soundspc.cache" ), args.Length > 1 ? int.Parse( args[1] ) : 3 );
+if ( command == "snd-info" ) return SoundDebug.Info( Path.Combine( content0, "soundspc.cache" ), args.Skip( 1 ).ToArray() );
+if ( command == "snd-scan" ) return SoundDebug.Scan( Path.Combine( content0, "soundspc.cache" ), @"D:\Games\Steam\steamapps\common\The Witcher 3\content\content0\bundles" );
+if ( command == "opus-scan" || command == "opus-wav" || command == "opus-dump" ) return OpusDebug.Run( command, args, Path.Combine( content0, "soundspc.cache" ) );
+if ( command == "xbm-info" )
+{
+	using var idx = BundleIndex.Open( @"D:\Games\Steam\steamapps\common\The Witcher 3\content\content0\bundles" );
+	var bytes = idx.Read( args[1] );
+	var x = Tw3.Formats.Xbm.Parse( bytes );
+	Console.WriteLine( $"{bytes.Length} bytes: {x.Width}x{x.Height} compression={x.Compression} format={x.RawFormat} group={x.TextureGroup} residentMip={x.ResidentMipIndex} key={x.CacheKey:X8}" );
+	Console.WriteLine( $"mips={x.Mips.Count}: " + string.Join( ", ", x.Mips.Select( m => $"{m.Width}x{m.Height}/pitch {m.Pitch}" ) ) + $"  resident={x.ResidentData.Length}" );
+	return 0;
+}
+if ( command == "xbm-scan" ) return XbmScan.Run( @"D:\Games\Steam\steamapps\common\The Witcher 3\content\content0\bundles", Path.Combine( content0, "texture.cache" ) );
+
+// Tw3.Tool exts               - file counts by extension across all bundles
+// Tw3.Tool cat <path> [out]     - print a hex dump (or save) of a file from the bundles
+if ( command == "exts" || command == "cat" )
+{
+	using var index = BundleIndex.Open( @"D:\Games\Steam\steamapps\common\The Witcher 3\content\content0\bundles" );
+	if ( command == "exts" )
+	{
+		foreach ( var g in index.Files.GroupBy( f => Path.GetExtension( f.Key ).ToLowerInvariant() ).OrderByDescending( g => g.Count() ).Take( 40 ) )
+			Console.WriteLine( $"  {g.Count(),8}  {g.Key,-14} {g.Sum( f => (long)f.Value.Size ) / (1024 * 1024),7} MiB" );
+		var xbm = index.Files.Where( f => f.Key.EndsWith( ".xbm", StringComparison.OrdinalIgnoreCase ) ).Select( f => f.Value ).ToList();
+		Console.WriteLine( $"\n.xbm in bundles: {xbm.Count}, sizes min {xbm.Min( e => e.Size )} median {xbm.OrderBy( e => e.Size ).ElementAt( xbm.Count / 2 ).Size} max {xbm.Max( e => e.Size )}" );
+		var cacheNames = TextureCache.Open( Path.Combine( content0, "texture.cache" ) ).Entries.Select( e => BundleIndex.NormalizePath( e.Name ) ).ToHashSet( StringComparer.OrdinalIgnoreCase );
+		Console.WriteLine( $"of those, with a same-named entry in texture.cache: {xbm.Count( e => cacheNames.Contains( BundleIndex.NormalizePath( e.Name ) ) )}" );
+		var embedded = xbm.Where( e => !cacheNames.Contains( BundleIndex.NormalizePath( e.Name ) ) ).OrderByDescending( e => e.Size ).ToList();
+		Console.WriteLine( $"embedded .xbm (no cache entry): {embedded.Count}; largest/smallest:" );
+		foreach ( var e in embedded.Take( 5 ).Concat( embedded.TakeLast( 3 ) ) )
+			Console.WriteLine( $"  {e.Size,9}  {e.Name}" );
+		Console.WriteLine( "sample .xbm names: " + string.Join( " | ", xbm.Take( 4 ).Select( e => e.Name ) ) );
+		return 0;
+	}
+
+	var data = index.Read( args[1] );
+	if ( args.Length > 2 ) { File.WriteAllBytes( args[2], data ); Console.WriteLine( $"wrote {data.Length} bytes" ); return 0; }
+	for ( var i = 0; i < (data.Length <= 4096 ? data.Length : 0x200); i += 16 )
+		Console.WriteLine( $"{i:X4}: " + string.Join( " ", data.Skip( i ).Take( 16 ).Select( b => $"{b:X2}" ) ) + "  " + new string( data.Skip( i ).Take( 16 ).Select( b => b >= 32 && b < 127 ? (char)b : '.' ).ToArray() ) );
+	Console.WriteLine( $"({data.Length} bytes)" );
+	return 0;
+}
+
+// Tw3.Tool dupes - analyse paths that occur in more than one bundle
+if ( command == "dupes" ) return Dupes.Run( @"D:\Games\Steam\steamapps\common\The Witcher 3\content\content0\bundles" );
+
+var files = Directory.GetFiles( dir, "*.bundle" ).OrderBy( f => f, StringComparer.OrdinalIgnoreCase ).ToArray();
+Console.WriteLine( $"{files.Length} bundles in {dir}" );
+
+return command switch
+{
+	"scan" => Scan( files ),
+	"verify" => Verify( files ),
+	_ => Fail( $"unknown command '{command}'" ),
+};
+
+static int Fail( string message )
+{
+	Console.Error.WriteLine( message );
+	return 2;
+}
+
+static int Scan( string[] files )
+{
+	var tally = new SortedDictionary<BundleCompression, (long count, long bytes)>();
+	long total = 0;
+
+	foreach ( var file in files )
+	{
+		using var bundle = BundleFile.Open( file );
+		Console.WriteLine( $"{Path.GetFileName( file ),-40} v{bundle.Version} {bundle.Entries.Count,8} entries {bundle.Length / (1024 * 1024),8} MiB" );
+
+		foreach ( var e in bundle.Entries )
+		{
+			tally.TryGetValue( e.Compression, out var t );
+			tally[e.Compression] = (t.count + 1, t.bytes + e.Size);
+			total++;
+		}
+	}
+
+	Console.WriteLine( $"\n{total} entries total. Compression ids in use:" );
+	foreach ( var (c, t) in tally )
+		Console.WriteLine( $"  {c,-8} {t.count,9} entries {t.bytes / (1024 * 1024),9} MiB uncompressed" );
+
+	return 0;
+}
+
+static int Verify( string[] files )
+{
+	var watch = Stopwatch.StartNew();
+	long ok = 0, failed = 0, unsupported = 0;
+	var failures = new Dictionary<string, int>();
+
+	foreach ( var file in files )
+	{
+		using var bundle = BundleFile.Open( file );
+		long bundleOk = 0, bundleBad = 0;
+
+		foreach ( var e in bundle.Entries )
+		{
+			try
+			{
+				var data = bundle.Read( e );
+				if ( Crc32.Compute( data ) != e.Crc32 )
+					throw new InvalidDataException( "CRC32 mismatch" );
+				bundleOk++;
+			}
+			catch ( NotSupportedException )
+			{
+				unsupported++;
+			}
+			catch ( Exception ex )
+			{
+				bundleBad++;
+				var key = $"{e.Compression}: {ex.GetType().Name}: {ex.Message}";
+				failures[key] = failures.GetValueOrDefault( key ) + 1;
+				if ( bundleBad <= 3 )
+					Console.WriteLine( $"  FAIL {Path.GetFileName( file )} {e.Name} ({e.Compression}) {ex.Message}" );
+			}
+		}
+
+		ok += bundleOk;
+		failed += bundleBad;
+		Console.WriteLine( $"{Path.GetFileName( file ),-40} ok {bundleOk,8} bad {bundleBad,6}  [{watch.Elapsed:mm\\:ss}]" );
+	}
+
+	Console.WriteLine( $"\nverified ok {ok}, failed {failed}, unsupported {unsupported}" );
+	foreach ( var (k, n) in failures.OrderByDescending( x => x.Value ) )
+		Console.WriteLine( $"  {n,8}  {k}" );
+
+	return failed == 0 ? 0 : 1;
+}
