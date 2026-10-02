@@ -1,0 +1,22 @@
+# Build output
+bin/
+obj/
+*.user
+.vs/
+
+# Local tool settings (permissions etc.), not part of the project
+.claude/settings.local.json
+
+# Never commit game data or extracted assets. The mount reads the player's own install in place.
+*.bundle
+*.cache
+*.w3strings
+*.w3speech
+*.wem
+*.bnk
+*.xbm
+*.w2*
+*.buffer
+*.ogg
+*.wav
+*.dds
