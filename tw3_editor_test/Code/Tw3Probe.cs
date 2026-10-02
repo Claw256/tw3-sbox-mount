@@ -479,7 +479,7 @@ public static class Tw3Probe
 
 		var all = mount.GetAll( Sandbox.Mounting.ResourceType.Model ).Where( r => filter == "" || r.Path.Contains( filter, StringComparison.OrdinalIgnoreCase ) ).ToList();
 		var step = Math.Max( 1, all.Count / Math.Max( 1, samples ) );
-		int ok = 0, bad = 0, tris = 0;
+		int ok = 0, bad = 0;
 
 		for ( var i = 0; i < all.Count; i += step )
 		{
@@ -494,5 +494,60 @@ public static class Tw3Probe
 		}
 
 		Log.Info( $"tw3_modelsweep[{filter}]: {all.Count} registered, sampled every {step}: ok={ok} failed={bad}" );
+	}
+
+	/// <summary>tw3_matinfo - logs the materials of every tw3_model object's model (name, shader, Color/Normal textures).</summary>
+	[ConCmd( "tw3_matinfo" )]
+	public static void MaterialInfo()
+	{
+		foreach ( var go in Game.ActiveScene.GetAllObjects( true ).Where( o => o.Name == "tw3_model" ) )
+		{
+			var renderer = go.Components.Get<ModelRenderer>();
+			var model = renderer?.Model;
+			if ( model is null ) continue;
+
+			var i = 0;
+			foreach ( var m in model.Materials )
+			{
+				var color = m.GetTexture( "Color" );
+				var normal = m.GetTexture( "Normal" );
+				Log.Info( $"tw3_matinfo: [{i++}] {m.Name} color={(color is null ? "null" : $"{color.Width}x{color.Height} {color.ResourceName}")} normal={(normal is null ? "null" : $"{normal.Width}x{normal.Height}")}" );
+			}
+		}
+	}
+
+	/// <summary>tw3_mattest [texture path] - creates a complex-shader material, sets a texture under several attribute names and reports which read back.</summary>
+	[ConCmd( "tw3_mattest" )]
+	public static void MaterialTest( string path = "environment/architecture/human/wyzima_castle/textures/wyzima_castle_plaster_white.xbm" )
+	{
+		var tex = Texture.Load( $"mount://witcher3/{path}.vtex" );
+		var mat = Material.Create( "mount://witcher3/tw3_mattest.vmat", "shaders/complex.shader" );
+		Log.Info( $"tw3_mattest: tex={(tex is null ? "null" : $"{tex.Width}x{tex.Height}")} mat valid={mat?.IsValid()}" );
+		foreach ( var name in new[] { "Color", "g_tColor", "TextureColor", "Albedo", "color", "Normal", "g_tNormal", "TextureNormal" } )
+		{
+			mat.Set( name, tex );
+			var back = mat.GetTexture( name );
+			Log.Info( $"tw3_mattest: Set({name}) -> GetTexture {(back is null ? "null" : $"{back.Width}x{back.Height}")}" );
+		}
+	}
+
+	/// <summary>tw3_shaderdemo [shader] [diffuse] [normal] - spawns a stock box (play mode) with a runtime material on the given shader and two mounted textures.</summary>
+	[ConCmd( "tw3_shaderdemo" )]
+	public static void ShaderDemo( string shader = "shaders/tw3_standard.shader", string diffuse = "environment/architecture/human/wyzima_castle/textures/wyzima_castle_trim.xbm", string normal = "environment/architecture/human/wyzima_castle/textures/wyzima_castle_trim_n.xbm" )
+	{
+		var mat = Material.Create( "tw3_shaderdemo", shader );
+		var color = Texture.Load( $"mount://witcher3/{diffuse}.vtex" );
+		var n = Texture.Load( $"mount://witcher3/{normal}.vtex" );
+		mat.Set( "g_tColor", color );
+		mat.Set( "g_tNormal", n );
+		Log.Info( $"tw3_shaderdemo: color={color?.Width}x{color?.Height} normal={n?.Width}x{n?.Height}" );
+
+		var go = Game.ActiveScene.CreateObject();
+		go.Name = "tw3_shaderdemo";
+		go.WorldPosition = new Vector3( 200, 0, 60 );
+		go.WorldScale = 2;
+		var renderer = go.Components.Create<ModelRenderer>();
+		renderer.Model = Model.Load( "models/dev/box.vmdl" );
+		renderer.MaterialOverride = mat;
 	}
 }

@@ -20,3 +20,6 @@ obj/
 *.ogg
 *.wav
 *.dds
+
+# Test-project copy of the mount shader (compiled there by the editor, then copied into Sandbox.Mounting.Witcher3\Assets\shaders)
+tw3_editor_test/Assets/shaders/

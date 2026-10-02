@@ -9,10 +9,7 @@ The public source (`C:\Users\Rexami\Documents\s&box projects\sbox-public`) is a 
 - Mounts are trusted assemblies: unsafe code and plain `System.IO` are fine, the sandbox whitelist does not apply. They cannot be published as workshop packages.
 - The mount is compiled **against the installed DLLs** (`bin\managed\Sandbox.{Engine,System,Filesystem,Mounting}.dll`, `Private=false`) so it always matches the running build.
   `Tw3.Core` is compiled in as linked source, because the loader only resolves `witcher3.dll` (no dependency DLLs).
-- `mount\<name>\assets` becomes the asset path `mnt_<name>`; custom `.shader` files would go in `mount\<name>\Assets\shaders\` (the install's other mounts ship a `.shader_c` beside each `.shader`).
-  **A dropped-in `.shader` does not compile by itself in the retail install** (tested live 2026-10-02: a copy of quake's `simple_color.shader` placed in `mount\witcher3\Assets\shaders\` produced no `.shader_c` after 20 s;
-  `Material.Create( "x", "shaders/tw3_probe.shader" )` logged `Error loading resource file "shaders/tw3_probe.shader_c" (ERROR_FILEOPEN: File not found)`, while the same call for the quake mount's precompiled `shaders/simple_color.shader` logged nothing).
-  Not tried: restarting the editor with the shader already in place. Plan: use stock engine shaders and map Witcher 3 inputs onto them.
+- `mount\<name>\assets` becomes the asset path `mnt_<name>`; custom shaders go in `mount\<name>\Assets\shaders\` (see "Custom shaders" below).
 - Resource paths: `mount://witcher3/<path>` with a forced engine extension (`.vtex`, `.vsnd`, `.vmdl`, `.vmat`, `.scene`, `.prefab`) appended, e.g.
   `mount://witcher3/environment/terrain_surroundings/common/textures/cave_single_rocks.xbm.vtex`.
 - `Initialize` must set `IsInstalled`; `Mount` registers one `ResourceLoader` per asset with `context.Add(type, path, loader)`; decoding happens lazily in the loader's `Load()` on the **main thread**.
@@ -21,6 +18,15 @@ The public source (`C:\Users\Rexami\Documents\s&box projects\sbox-public`) is a 
 ## Deploying while the editor runs
 The editor locks `witcher3.dll`. **A loaded DLL can still be renamed:** rename `witcher3.dll` to `witcher3.dll.old`, then build with deployment (`dotnet build Sandbox.Mounting.Witcher3 -c Release`),
 and ask the user to restart the editor to load it. Delete the `.old` file once nothing holds it. A copy straight over the locked file fails.
+
+## Custom shaders (investigated 2026-10-02)
+- **Compilation is an editor feature.** `Sandbox.Engine.Shaders.ShaderCompile` (public source) only initialises when `Application.IsEditor`; it runs `vfx_vulkan.dll` and the resource compiler and writes `<name>.shader_c` beside the `.shader`. The running game and mounts load only the compiled `.shader_c`.
+- **The editor compiles shaders in registered asset folders** (the open project's `Assets`), not in a mount's `Assets`. A `.shader` dropped into `mount\witcher3\Assets\shaders\` was never compiled (`Material.Create` logged `shaders/x.shader_c ... ERROR_FILEOPEN`). The same `.shader` in `tw3_editor_test\Assets\shaders\` compiled within seconds (about 140-150 KB `.shader_c` plus a `.shader.meta` with a guid).
+- **Workflow:** write `tw3_standard.shader`, let the editor compile it in the test project (compile errors land in the console: `Compiling: ...`, `Failed to load shader file`, `Found feature "X" multiple times`), then copy the `.shader_c` into `Sandbox.Mounting.Witcher3\Assets\shaders\` (the csproj deploys `Assets\**` to the mount folder). Other mounts do the same: they ship `.shader_c` beside `.shader`.
+  Edit the `.shader` in the test project and copy the `.shader` back to the mount's `Assets` so the source stays in the repo. A `.shader_c` is tied to the engine build it was compiled with (26.09.29), so recompile after an engine update.
+- `common/features.hlsl` already defines `F_RENDER_BACKFACES` (use it for two-sided; do not redeclare it). Idioms from the stock shaders: `Material::Init( i )`, `TransformNormal( ts, i.vNormalWs, i.vTangentUWs, i.vTangentVWs )`, `ShadingModelStandard::Shade( i, m )`, `RenderState( CullMode, F_RENDER_BACKFACES ? NONE : DEFAULT )`, `CreateInputTexture2D` plus `Texture2D g_tColor < Channel(...) >`.
+- **Tested:** `tw3_standard.shader` (diffuse, normal, optional alpha test) loaded through `Material.Create( ..., "shaders/tw3_standard.shader" )` and rendered Witcher 3 trim textures on a stock box with the normal map visibly embossing. Not yet verified: that a `.shader_c` in the **mount** folder is found (the running editor did not see one added after start; check after a restart), and that the assumed normal-map layout (X and Y in R and G, Z rebuilt) is right for real TW3 normal maps.
+- Stock `shaders/complex.shader` takes its textures under the attribute names **`g_tColor` and `g_tNormal`**; `Color` and `Normal` are silently ignored (`GetTexture` reads back null).
 
 ## Quirks that cost time
 | Area | Quirk | What to do |
@@ -40,6 +46,10 @@ and ask the user to restart the editor to load it. Delete the `.old` file once n
 | Editor | A project folder created without a `Code\` folder has no compiler until reopened. Hotreload works afterwards. | Reopen the project once after adding `Code\`. |
 | Editor | The MCP `asset_search`/`asset_thumbnail` tools **do not see mounted assets** (they live in the Asset Browser's Mounts location). | Test mounts with the probe console commands instead. |
 | Engine | Mounted assets are read-only; double-clicking one in the editor tries to launch `mount:\...` as a file and logs an Interop error (harmless). | |
+| Models | **A runtime material's name must end in `.vmat`**; otherwise `Material.Create` logs `has the incorrect extension` and the model load throws. | Name materials `<model path>_<n>.vmat`. |
+| Models | `Model.Builder` leaves the model bounds unset (`Model.Bounds` reads +-float.MaxValue). The model still renders. | `WithViewBounds` and `WithHullBounds` from the mesh box. |
+| Models | The `Model` loaded through the mount renders with the standard `Vertex` layout (`Mesh.CreateVertexBuffer( count, Vertex[] )`; the overload with a layout argument is obsolete). | |
+| MCP | The main scene camera is scripted by the test scene (moving it has no effect); object ids change on every play session. | Screenshot with the `editor_camera` object's id (re-find it with `find_game_objects` after each `play_start`). |
 
 ## s&box MCP server (editor)
 `claude mcp add --transport http sbox http://127.0.0.1:7269/mcp`; it runs inside the editor, so it is only reachable while the editor is open. Useful tools: `editor_status`, `compile_status`

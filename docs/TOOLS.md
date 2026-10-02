@@ -53,6 +53,9 @@ Run through the MCP `console_command` tool, then read results with `read_console
 | `tw3_shadertest [shader path]` | Experiment: `Material.Create` with a shader path (used to show that a dropped-in `.shader` does not compile). |
 | `tw3_model <path.w2mesh> [x y z yaw]` | Spawn a mounted mesh with a `ModelRenderer` in the **active (play-mode) scene** and log bounds and material count. |
 | `tw3_modelsweep <n> [filter]` | Load every n-th registered model and count valid ones. (Skinned meshes are expected to fail until phase 5; they register but throw when loaded.) |
+| `tw3_matinfo` | Log each `tw3_model` object's materials and what `GetTexture( "Color" )`/`( "Normal" )` return. |
+| `tw3_mattest [texture]` | Create a stock-shader material and set a texture under several attribute names; reports which read back (found `g_tColor`/`g_tNormal`). |
+| `tw3_shaderdemo [shader] [diffuse] [normal]` | Spawn a stock box (play mode) with a runtime material on a given shader and two mounted textures. |
 | `tw3_cubecheck <n> [filter]`, `tw3_cubemeans <path>` | Read back RGBA8 (or R16F) cubes at every mip and compare with offline numbers. |
 | `tw3_layout cube\|array` | Experiment: find the engine's byte order for cube/array data with unique colours per face and mip. |
 | `tw3_r16test`, `tw3_pcmtest` | Experiments: R16F readback behaviour; PCM sound creation at various lengths and channel counts. |

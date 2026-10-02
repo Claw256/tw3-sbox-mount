@@ -32,6 +32,16 @@ Expected console lines after the mount loads:
 | Playback | `play_start`, then `tw3_play sounds/loose/700623854.wem` (Vorbis), `.../1029448853.wem` (Opus), `sounds/fx_haptic/4978686.wem` (PTADPCM), `sounds/music_kaer_morhen/34875086.wem` (redirected) | all four: handle valid and playing |
 | No load exceptions | search `sbox-dev.log` for `Exception when loading` | 0 |
 
+## Phase 4 live results (2026-10-02, installed build 26.09.29)
+Run through the sbox MCP in play mode (`tw3_model`, `tw3_modelsweep`, `tw3_matinfo`, `tw3_mattest`, `tw3_shaderdemo`, `camera_screenshot` from the `editor_camera` object).
+- **Mount:** `Registered 26496 .w2mesh models` logged at startup beside the texture and sound lines.
+- **Models load and draw:** fountain (3 materials), the Skellige building (17 materials, 35k triangles), a flat box and a position-only merged shadow mesh all load and render; the fountain stands upright and faces where expected (RED to engine axis conversion is right).
+- **`tw3_modelsweep 300`:** 302 sampled, 227 ok, 75 failed; the log shows all 75 are the expected ones (74 skinned meshes, 1 mesh with no geometry). No unexpected exception.
+- **Bugs found and fixed (fixes deployed, not yet re-tested live):** material names must end in `.vmat`; `Color`/`Normal` are not the stock shader's input names (`g_tColor`/`g_tNormal` are; `tw3_mattest` showed which attribute names read back); model bounds unset.
+- **Likely inside-out faces:** the building showed far walls and roof but not the near wall. The loader now swaps two indices per triangle (offline measurement said the data is clockwise). **To be confirmed after the next restart:** if the building looks right, the flip is correct; if it looks worse, take it out.
+- **Custom shader:** `tw3_standard.shader` compiled by the editor in the test project and rendered TW3 trim textures with the normal map visible on a stock box (see ENGINE_NOTES "Custom shaders").
+- **Not yet checked live:** textures on the real meshes (the run above still used the wrong input names, so surfaces showed the engine's checker), UV orientation, multiple LODs per mesh, normal-map channel layout, a `.shader_c` placed in the mount folder.
+
 ## Offline validation recipes that worked
 - **Sound:** convert to Ogg and decode with `ffmpeg -v error -i x.ogg -f null -` (0 errors for all 863 loose Vorbis); `ffprobe` durations equal samples / rate; `-af astats` / `volumedetect` for level sanity.
 - **Textures:** `tex-png` and look at it; `bc-verify` against ffmpeg's DDS decoder; for cubes, contact sheets under each layout hypothesis, then compare the engine's readback to offline numbers.
@@ -40,8 +50,7 @@ Expected console lines after the mount loads:
 - **CR2W values:** `cr2w-sweep` requires every property value to consume its bytes exactly; types that do not fit stay raw and are tallied, so gaps are visible rather than silent.
 
 ## Known gaps in testing (be honest about these)
-- **Phase 4 models have not been loaded in the engine yet** (the editor needs a restart to load the new `witcher3.dll`). Unchecked live: axis conversion, triangle winding as the engine sees it, UV orientation, `Texture.Load` from inside a model loader, the stock `shaders/complex.shader` input names (`Color`, `Normal`), whether one engine `Mesh` can be added to several LODs, normal-map channel layout.
-- Geometry was checked offline only (consistency sweep plus software renders of four meshes).
+- Phase 4 is only partly verified live (see "Phase 4 live results" above): geometry draws; texturing, winding after the fix, UVs, LODs and normal maps are still to check.
 - Nobody has **listened** to any decoded audio. PTADPCM has no independent decoder to compare against.
 - The editor Asset Browser's **Mounts** section has not been checked by eye (the MCP cannot see mounted assets).
 - `SoundFile.Duration` is unusable for mounted sounds, so engine-side lengths are unchecked (lengths were verified offline).

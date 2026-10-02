@@ -54,7 +54,12 @@ class MeshLoader( BundleEntry file ) : ResourceLoader<Witcher3Mount>
 					}
 
 					if ( !materials.TryGetValue( chunk.MaterialId, out var material ) )
-						materials[chunk.MaterialId] = material = MeshMaterials.Create( Host, mesh, chunk.MaterialId, $"{Path}#{chunk.MaterialId}" );
+						materials[chunk.MaterialId] = material = MeshMaterials.Create( Host, mesh, chunk.MaterialId, $"{(Path.EndsWith( ".vmdl" ) ? Path[..^5] : Path)}_{chunk.MaterialId}.vmat" );
+
+					// Measured: RED triangles are clockwise seen from the front, and the engine culls them as back faces, so swap two indices of every triangle.
+					var indices = geometry.Indices;
+					for ( var t = 0; t + 2 < indices.Length; t += 3 )
+						(indices[t + 1], indices[t + 2]) = (indices[t + 2], indices[t + 1]);
 
 					engineMesh = new Mesh( material );
 					engineMesh.CreateVertexBuffer( vertices.Length, vertices.AsSpan() );
@@ -69,6 +74,12 @@ class MeshLoader( BundleEntry file ) : ResourceLoader<Witcher3Mount>
 				builder.WithLodDistance( lod, mesh.LodDistances[lod] * MetresToInches );
 		}
 
+		// The builder leaves the model bounds unset (reported as +-float.MaxValue), so give it the mesh's box in engine space.
+		var corner0 = Convert( mesh.BoundsMin );
+		var corner1 = Convert( mesh.BoundsMax );
+		var bounds = new BBox( Vector3.Min( corner0, corner1 ), Vector3.Max( corner0, corner1 ) );
+		builder.WithViewBounds( bounds ).WithHullBounds( bounds );
+
 		return builder.Create();
 	}
 }
@@ -76,6 +87,8 @@ class MeshLoader( BundleEntry file ) : ResourceLoader<Witcher3Mount>
 /// <summary>Maps a Witcher 3 material instance (Diffuse/Normal texture handles) onto the engine's stock complex shader.</summary>
 static class MeshMaterials
 {
+	static readonly Sandbox.Diagnostics.Logger Log = new( "witcher3" );
+
 	public static Material Create( Witcher3Mount host, W2Mesh mesh, int materialId, string name )
 	{
 		string? diffuse = null, normal = null;
@@ -85,19 +98,32 @@ static class MeshMaterials
 		var material = Material.Create( name, "shaders/complex.shader" );
 		material.Set( "Roughness", 0.8f );
 		material.Set( "Metalness", 0f );
+		material.Set( "g_tColor", Texture.White );
 
 		if ( diffuse is not null && Load( diffuse ) is { } color )
-			material.Set( "Color", color );
+			material.Set( "g_tColor", color );
 		if ( normal is not null && Load( normal ) is { } n )
-			material.Set( "Normal", n );
+			material.Set( "g_tNormal", n );
 
 		return material;
 	}
 
 	static Texture? Load( string depotPath )
 	{
-		var texture = Texture.Load( $"mount://witcher3/{BundleIndex.NormalizePath( depotPath )}.vtex" );
-		return texture is not null && texture.IsValid() ? texture : null;
+		try
+		{
+			var texture = Texture.Load( $"mount://witcher3/{BundleIndex.NormalizePath( depotPath )}.vtex" );
+			if ( texture is not null && texture.IsValid() )
+				return texture;
+
+			Log.Warning( $"witcher3: texture {depotPath} did not load" );
+		}
+		catch ( Exception ex )
+		{
+			Log.Warning( $"witcher3: texture {depotPath}: {ex.Message}" );
+		}
+
+		return null;
 	}
 
 	/// <summary>Collects Diffuse and Normal, a child's value winning over its base material's (.w2mi chains, depth-limited).</summary>

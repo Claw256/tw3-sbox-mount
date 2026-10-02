@@ -1,7 +1,7 @@
 # CLAUDE.md — The Witcher 3 mount for s&box
 
 A local-only s&box game mount that converts the user's own Witcher 3 (Remastered, Steam app 292030) assets at runtime in pure C#. Read `README.md` first, then the doc you need under `docs\`.
-The plan with phases and status is at `C:\Users\Rexami\.claude\plans\i-want-to-create-crispy-reef.md`. Phases 1-3 (archives, textures, sound) are done; phase 4 (meshes) is built offline and awaits live testing.
+The plan with phases and status is at `C:\Users\Rexami\.claude\plans\i-want-to-create-crispy-reef.md`. Phases 1-3 (archives, textures, sound) are done; phase 4 (meshes) draws live and is being finished.
 
 ## Paths
 - Mount source: this folder. Deploys to `D:\Games\Steam\steamapps\common\sbox\mount\witcher3\` on build (`DeployToSbox`).
@@ -32,4 +32,4 @@ and the editor open with `tw3_editor_test`. Build `Tw3.Tool` from a private copy
 Subagents are allowed and worked well for self-contained decoders (Opus, PTADPCM): give them exact file ownership and tell them not to deploy or touch git.
 
 ## Current open items
-Texture arrays have mip 0 only; Asset Browser Mounts section unchecked by eye; nothing listened to; PTADPCM unverifiable against a reference; an R16F-specific probe sweep was never run. Phase 4 starts with: can a dropped-in `.shader` compile in the retail install?
+Texture arrays have mip 0 only; Asset Browser Mounts section unchecked by eye; nothing listened to; PTADPCM unverifiable against a reference; an R16F-specific probe sweep was never run. Phase 4 (meshes): models draw live; the winding flip, `g_tColor`/`g_tNormal` materials, UVs and LODs await a restart to verify (`docs\TESTING.md`). Custom shaders work only when the editor compiles them in a project and they ship as `.shader_c` (`docs\ENGINE_NOTES.md`); `MeshLoader` still uses the stock complex shader and should move to `tw3_standard`. Undecoded: `SAppearanceAttachment` arrays; skinned meshes (phase 5).
