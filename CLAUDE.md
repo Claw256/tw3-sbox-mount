@@ -1,0 +1,30 @@
+# CLAUDE.md — The Witcher 3 mount for s&box
+
+A local-only s&box game mount that converts the user's own Witcher 3 (Remastered, Steam app 292030) assets at runtime in pure C#. Read `README.md` first, then the doc you need under `docs\`.
+The plan with phases and status is at `C:\Users\Rexami\.claude\plans\i-want-to-create-crispy-reef.md`. Phases 1-3 (archives, textures, sound) are done; phase 4 (meshes) is next.
+
+## Paths
+- Mount source: this folder. Deploys to `D:\Games\Steam\steamapps\common\sbox\mount\witcher3\` on build (`DeployToSbox`).
+- Installed s&box (the build we compile against and test in): `D:\Games\Steam\steamapps\common\sbox\` (build 26.09.29).
+- s&box public source (API reference only, **newer than the install**): `C:\Users\Rexami\Documents\s&box projects\sbox-public\`.
+- Witcher 3 install: `D:\Games\Steam\steamapps\common\The Witcher 3\` (data in `content\content0\`).
+
+## Rules that matter
+1. **Verify before you build on it.** Every format layout so far was checked against the real files, and research summaries were wrong more than once (bundle header offsets, texture.cache section order, `.xbm` mip fields, texture format `0x10`, cube layout).
+   Hex-dump a few files, sweep *all* files for consistency, and test in the live engine. Say plainly what was verified by running code and what was assumed.
+2. **Clean-room.** Write new C# from verified layouts. GPL projects (WolvenKit-7, dingdio/Witcher3-Blender-Tools) are reading material only; never copy their code. Ported permissive code keeps its notice (`THIRD_PARTY.md`).
+3. **No game assets in the repo or in the mount's output.** The mount reads the install in place.
+4. `Tw3.Core` is compiled into the mount as **linked source** (the mount loader resolves only `witcher3.dll`). It must build with `TreatWarningsAsErrors`, nullable enabled, no NuGet packages. Mount code runs trusted; probe code in `tw3_editor_test\Code\` runs under the s&box whitelist.
+5. All engine object creation (Model, Texture, Material, SoundFile) happens on the main thread inside a `ResourceLoader.Load()`; decode lazily, never at mount time. Mount time reads only table of contents.
+6. Style: tabs, spaces inside parentheses (`Foo( x )`), matching the existing files.
+7. The editor locks `witcher3.dll`. Rename the loaded DLL to `.old` and rebuild to deploy, then ask the user to restart the editor (see `docs\ENGINE_NOTES.md`). Never kill the user's editor.
+8. **Never save the test scene** (`tw3_editor_test`), and delete test objects you create. Don't edit `.claude\settings.local.json` or other config.
+9. Report outcomes faithfully: if a test failed or a step was skipped, say so with the output. Don't claim audio was heard or UI was checked when it was not.
+
+## Workflow
+Offline first (`Tw3.Tool`, see `docs\TOOLS.md`), then deploy and test live through the sbox MCP (`docs\TESTING.md`). The sbox MCP server must be connected (`claude mcp add --transport http sbox http://127.0.0.1:7269/mcp`, then `/mcp`)
+and the editor open with `tw3_editor_test`. Build `Tw3.Tool` from a private copy if a background agent may be running it.
+Subagents are allowed and worked well for self-contained decoders (Opus, PTADPCM): give them exact file ownership and tell them not to deploy or touch git.
+
+## Current open items
+Texture arrays have mip 0 only; Asset Browser Mounts section unchecked by eye; nothing listened to; PTADPCM unverifiable against a reference; an R16F-specific probe sweep was never run. Phase 4 starts with: can a dropped-in `.shader` compile in the retail install?
