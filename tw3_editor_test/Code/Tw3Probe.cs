@@ -509,11 +509,27 @@ public static class Tw3Probe
 			var i = 0;
 			foreach ( var m in model.Materials )
 			{
-				var color = m.GetTexture( "Color" );
-				var normal = m.GetTexture( "Normal" );
-				Log.Info( $"tw3_matinfo: [{i++}] {m.Name} color={(color is null ? "null" : $"{color.Width}x{color.Height} {color.ResourceName}")} normal={(normal is null ? "null" : $"{normal.Width}x{normal.Height}")}" );
+				var color = m.GetTexture( "g_tColor" );
+				var normal = m.GetTexture( "g_tNormal" );
+				Log.Info( $"tw3_matinfo: [{i++}] {m.Name.Split( '/' ).Last()} shader={m.ShaderName} color={(color is null ? "null" : $"{color.Width}x{color.Height} {color.ResourceName}")} normal={(normal is null ? "null" : $"{normal.Width}x{normal.Height} {normal.ResourceName}")}" );
 			}
 		}
+	}
+
+	/// <summary>tw3_matset g_tName [white|black|normal] - sets that texture input on every material of every tw3_model object (to find which unset input draws the error checkerboard).</summary>
+	[ConCmd( "tw3_matset" )]
+	public static void MaterialSet( string name, string value = "white" )
+	{
+		var tex = value == "black" ? Texture.Black : Texture.White;
+		var n = 0;
+		foreach ( var go in Game.ActiveScene.GetAllObjects( true ).Where( o => o.Name == "tw3_model" ) )
+		{
+			var model = go.Components.Get<ModelRenderer>()?.Model;
+			if ( model is null ) continue;
+			foreach ( var m in model.Materials ) { m.Set( name, tex ); n++; }
+		}
+
+		Log.Info( $"tw3_matset: {name} = {value} on {n} materials" );
 	}
 
 	/// <summary>tw3_mattest [texture path] - creates a complex-shader material, sets a texture under several attribute names and reports which read back.</summary>
@@ -540,6 +556,7 @@ public static class Tw3Probe
 		var n = Texture.Load( $"mount://witcher3/{normal}.vtex" );
 		mat.Set( "g_tColor", color );
 		mat.Set( "g_tNormal", n );
+		mat.Set( "g_tAmbientOcclusion", Texture.White );
 		Log.Info( $"tw3_shaderdemo: color={color?.Width}x{color?.Height} normal={n?.Width}x{n?.Height}" );
 
 		var go = Game.ActiveScene.CreateObject();
