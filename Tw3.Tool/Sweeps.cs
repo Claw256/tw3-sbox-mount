@@ -213,6 +213,7 @@ static class MatSweep
 		using var index = BundleIndex.Open( Bundles );
 		var names = new Dictionary<string, int>();
 		var bases = new Dictionary<string, int>();
+		var instanceProps = new Dictionary<string, int>();
 		int files = 0, mats = 0, fail = 0;
 
 		foreach ( var (path, entry) in index.Files.Where( f => f.Key.EndsWith( ext, StringComparison.OrdinalIgnoreCase ) ) )
@@ -226,6 +227,12 @@ static class MatSweep
 					if ( f.Chunks[i].TypeName != "CMaterialInstance" ) continue;
 					mats++;
 					var tree = Cr2wReader.ReadChunk( f, f.Chunks[i], out var end );
+					foreach ( var field in tree.Fields )
+					{
+						var k = field.Value is Cr2wScalar { } sc && field.TypeName == "Bool" ? $"{field.Name}:{field.TypeName}={sc.Integer}" : $"{field.Name}:{field.TypeName}";
+						instanceProps[k] = instanceProps.GetValueOrDefault( k ) + 1;
+					}
+
 					var b = tree.Get( "baseMaterial" ) is Cr2wScalar s ? (s.Integer < 0 ? f.Imports[(int)-s.Integer - 1].Path : s.Integer > 0 ? "(chunk)" : "(none)") : "(missing)";
 					bases[b] = bases.GetValueOrDefault( b ) + 1;
 					foreach ( var p in f.ReadParameters( f.Chunks[i], end ) )
@@ -241,6 +248,8 @@ static class MatSweep
 		Console.WriteLine( $"{files} files, {mats} material instances, {fail} failures" );
 		Console.WriteLine( "base materials:" );
 		foreach ( var (k, n) in bases.OrderByDescending( x => x.Value ).Take( 25 ) ) Console.WriteLine( $"  {n,7}  {k}" );
+		Console.WriteLine( "instance properties (not parameters):" );
+		foreach ( var (k, n) in instanceProps.OrderByDescending( x => x.Value ) ) Console.WriteLine( $"  {n,7}  {k}" );
 		Console.WriteLine( "parameters:" );
 		foreach ( var (k, n) in names.OrderByDescending( x => x.Value ).Take( 45 ) ) Console.WriteLine( $"  {n,7}  {k}" );
 		return fail == 0 ? 0 : 1;
