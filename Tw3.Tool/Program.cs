@@ -60,6 +60,10 @@ if ( command == "xbm-info" )
 	Console.WriteLine( $"mips={x.Mips.Count}: " + string.Join( ", ", x.Mips.Select( m => $"{m.Width}x{m.Height}/pitch {m.Pitch}" ) ) + $"  resident={x.ResidentData.Length}" );
 	return 0;
 }
+if ( command == "terrain-sweep" ) return TerrainProbe.Sweep();
+if ( command == "terrain-world" ) return TerrainProbe.World( args[1], args.Length > 2 ? args[2] : null );
+if ( command == "terrain-stitch" ) return TerrainProbe.Stitch( args[1], args[2], args.Length > 3 ? int.Parse( args[3] ) : 16 );
+if ( command == "terrain-tile" ) return TerrainProbe.Tile( args[1], args[2] );
 if ( command == "ls" ) return Cr2wDebug.List( args[1], args.Length > 2 ? int.Parse( args[2] ) : 30 );
 if ( command == "rc-dump" ) return RenderChunkDebug.Run( args[1], int.Parse( args[2] ), int.Parse( args[3] ) );
 if ( command == "rc-table" ) return RenderChunkDebug2.Run( args[1] );
