@@ -56,6 +56,47 @@ Run through the sbox MCP in play mode (`tw3_model`, `tw3_modelsweep`, `tw3_matin
 - `SoundFile.Duration` is unusable for mounted sounds, so engine-side lengths are unchecked (lengths were verified offline).
 - Array mip levels cannot be tested because arrays are uploaded with one mip.
 
+## Offline results, phase 4 tail and phase 5 start (2026-10-02, no editor connected; the sbox MCP refused the connection)
+- **Sweep failure tally:** `sbox-dev.log` holds 134 `skinned mesh` and 1 `no geometry` exceptions for the 135 failures of `tw3_modelsweep 500`: nothing unexpected. (Skinned meshes now decode, see below, so they will no longer throw after the next deploy.)
+- **Normal map channels:** BC3 and BC1 normals (`turf_tile_normal`, `woman_average__body_n`) decoded with `tex-png`: R and G average 124-131 (spread 0-251), B averages 240-254, alpha is 194 on the BC3 one and a constant 255 on the BC1 one. That is X and Y in R and G with Z in B, as `tw3_standard.shader` assumes.
+  **Not checked:** whether the green channel is flipped (DirectX vs OpenGL) - needs a relief screenshot in the engine.
+- **Skinned geometry:** `skin-sweep` over all 6,730 (details in FORMATS.md). **Not yet loaded in the engine.** `MeshLoader` now draws them as static bind-pose meshes if it reaches them (it ignores bone data), untested live.
+- **Rigs:** `rig-sweep` 417/417 parse; `rig-match` 4,226 of 6,692 skinned meshes agree with a rig bind pose within 1 cm.
+- The mount builds with 0 warnings and 0 errors (`-p:DeployToSbox=false`).
+
+## Live: skinned meshes and the mesh bounds fix (2026-10-02, editor connected)
+- `tw3_modelsweep 500`: 509 ok, 1 failed (an empty shadow mesh with no `renderChunks`); it was 375 ok before skinned meshes decoded.
+- Skinned meshes draw as static bind-pose meshes with real textures: Geralt's head (front and side close-ups, scars, hair), a cow, and a forearm piece (`ag_01_ma__body_bandage_left`). They face +x at yaw 0 like static meshes (use yaw 180 to face a camera on -x).
+- **Bug found and fixed:** engine meshes had default (empty) bounds, so models were culled depending on camera position and angle. `MeshLoader` now sets `Mesh.Bounds` per chunk (see ENGINE_NOTES). After the fix the head and arm piece stayed visible from every angle tried (front, side, far, off-centre). Not tested: very large meshes, LOD switching.
+- Not checked: hair and beard meshes, the many meshes with sibling chunks sharing streams.
+
+## Live: multi-material meshes, LODs, normal maps (2026-10-02)
+- **Multi-material:** the Skellige building (17 materials), a villager tunic (2 materials, cloth plus rope belt) and boots (fur lining plus leather) all draw with the right textures on the right parts. A Geralt shirt (3 materials) was spawned but not looked at.
+- **Bug found, and its first diagnosis was wrong:** black chessboard squares and soft dark blotches covered the building's walls, roof and window, clearest from a distance. I first blamed materials with no `Normal` (a flat 1x1 normal is now set for them; the window still showed a checker after that, so it was not the cause, though the fallback is harmless).
+  **Cause:** `g_tAmbientOcclusion` was never set, and the stock complex shader reads the engine's black and purple error texture as an occlusion mask. Found with `tw3_matset g_tAmbientOcclusion white` on the live materials, which removed the pattern from the whole building at once. Textures themselves all loaded (`tw3_matinfo`, now fixed to read `g_tColor` and `g_tNormal`, lists every texture size; brick, planks and the building's maps also render correctly on a test box).
+  The `tw3_shaderdemo` test box had the same unset input, which is the "checkerboard overlay on the plank cube" seen by the user.
+  Fix: `MeshMaterials.Create` sets `g_tAmbientOcclusion` to white (the probe's demo box does too). **Deployed 16:05, not yet checked live in the mount's own build.**
+- Contact shadows and the sun's shadows made no difference to the pattern (tested off).
+- **Head LODs:** after the LOD-mask fix, forcing LOD 0 and LOD 1 each draws one complete head (LOD 1 a little coarser at the ear and chin), no doubled shell.
+- **Glass:** the window material (a `.w2mi` with `Diffuse` = a frosted pane, no `Normal`, emissive parameters) is drawn opaque; transparency and emission are not implemented.
+- **Normal maps:** the carved panels of the building show clear relief with the stock complex shader, and the strands read as raised with shading below their lower edges under a sun from above and behind the camera (sun rotation 58, 17). That fits a green channel that is not flipped, but it is a visual judgement on one texture, not a measurement. `tw3_standard` still has not been tried on meshes.
+- **LODs:** the building declares `renderLODs [0, 10, 30, 50]` m. `lod-info` shows 35,137 / 14,947 / 7,361 / 3,198 triangles for LOD 0 to 3 (eight further position-only entries are per-LOD shadow geometry). Forcing each with `ModelRenderer.LodOverride` (works in the installed build) shows LOD 0, 1 and 2 complete and ever simpler, and **LOD 3 hollow: it has no chunk for material 0 (the plank walls)**, so walls and most of the roof are missing.
+  Automatic switching works: with no override the building stays solid at 56 m and 71 m and shows the hollow LOD 3 at about 230 m. The engine seems to choose by screen size rather than by the declared metre distances (the large building stayed on lower LODs well past 50 m), not confirmed.
+  Whether the original game covers the missing walls some other way (a merged distance proxy is likely) is unknown. Not checked: other meshes' LODs, a mesh whose chunks share one `Mesh` across LODs (the cow's chunks carry mask 3), pop-in at the switch.
+
+## Live: tw3_standard, alpha test, blending (2026-10-02)
+- `tw3_matinfo` shows every material of the building, head and torso on `shaders/tw3_standard.shader`. The thatch roof alpha-cuts (ragged edges, rafters visible). The deployed mount carries a rebuilt `tw3_standard` with `F_TRANSLUCENT` and `F_ADDITIVE_BLEND` (compiled by the editor without errors).
+- Blending was tried on the fountain water and a glass ball: both have **no diffuse texture** (`color=1x1`), so at that point they drew as flat opaque pale surfaces. The opacity approximation (see FORMATS "Material graphs") was built and deployed afterwards (16:24) and is **not checked live**.
+- Opacity cannot be decoded from the data files (see FORMATS); what is implemented is a guess (an `Opacity` parameter if present, else diffuse alpha, else a flat 0.5).
+- **Checked live after the 16:24 deploy:** the translucent path works. The djin sphere (`fx/characters/djin/djin_sphere`) and the glass ball (`.../votive/witches/glassball`) are see-through and show the fountain behind them, and the fountain water is now a darker murky surface instead of flat opaque pale grey. Not checked: whether the amounts of transparency match the game, depth sorting between several blended objects, additive meshes other than the djin sphere (it looked alpha-blended, not additive; its graph set was not inspected).
+- The real opacity expressions were then read out of the game's DXIL pixel shaders (FORMATS "Material graphs"). A build that applies them for the water, rivers, glow planes and m_world_transparency (new `tw3_standard` knobs: soft depth, fade out/in, fresnel, diffuse alpha mix) was deployed 20:08 and is **not checked live yet**; things to look at: the fountain water (soft depth should fade it at the basin edge and floor), whether `Depth::GetLinear` works in a translucent pass, and that nothing renders black or invisible.
+
+## Live after the engine update to 26.10.02 (2026-10-03)
+- The editor reported engine 26.10.02 (was 26.09.29). The mount loaded as before (same four `Registered` lines), the `tw3_standard` shader built on the old engine still ran, nothing rendered black or invisible.
+- Sweeps: `tw3_modelsweep 500` 509 ok / 1 failed (the empty shadow mesh); `tw3_texsweep 400 .texarray` 359/359; `tw3_texsweep 1000` 1,014/1,014 including 5 R16F probe cubes (the first time R16F probes appeared in a sweep sample; they loaded).
+- `tw3_layout array`: still no layout with mips matches (best 3 of 12), so texture arrays remain mip 0 only on 26.10.02.
+- **Water with the real opacity profile (deployed 20:08, `transparent_reflective`):** the fountain water is now a dark translucent green-grey surface with the basin floor, pedestal and wall reflections visible through it; soft depth (`Depth::GetLinear`) works in the translucent pass (no errors, no black surface). Looked at from above and from a low angle. Not compared against the real game, and the river, glow plane and world-transparency profiles were not spawned (no test mesh looked at).
+
 ## Phase 4 live re-test (2026-10-02, after the loader fixes)
 - Editor starts cleanly with `tw3_standard.shader` + `.shader_c` in the mount folder; `Material.Create( "x", "shaders/tw3_standard.shader" )` gave no error with the test project's copy removed, so the mount's shader is found.
 - **Verified live:** the Skellige building (solid walls, stone/wood/thatch textures), fountain (grey stone), a hanging merchant sign (salamander emblem upright, so UV orientation is right) and a signpost all render correctly; the triangle winding swap and `g_tColor`/`g_tNormal` are right. A far view (~2,900 units) keeps the building intact.

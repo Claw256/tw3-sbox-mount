@@ -48,7 +48,7 @@ and ask the user to restart the editor to load it. Delete the `.old` file once n
 | Editor | The MCP `asset_search`/`asset_thumbnail` tools **do not see mounted assets** (they live in the Asset Browser's Mounts location). | Test mounts with the probe console commands instead. |
 | Engine | Mounted assets are read-only; double-clicking one in the editor tries to launch `mount:\...` as a file and logs an Interop error (harmless). | |
 | Models | **A runtime material's name must end in `.vmat`**; otherwise `Material.Create` logs `has the incorrect extension` and the model load throws. | Name materials `<model path>_<n>.vmat`. |
-| Models | `Model.Builder` leaves the model bounds unset (`Model.Bounds` reads +-float.MaxValue). The model still renders. | `WithViewBounds` and `WithHullBounds` from the mesh box. |
+| Models | `Model.Builder` leaves the model bounds unset (`Model.Bounds` reads +-float.MaxValue, even after `WithViewBounds`/`WithHullBounds`). | Set `Mesh.Bounds` on every engine mesh: `CreateVertexBuffer`/`CreateIndexBuffer` do not compute it (only `CreateBuffers` does), and a mesh left at default bounds is culled like a point at the model origin, so models vanished depending on camera position and angle (found 2026-10-02 with skinned heads and the cow). |
 | Models | The `Model` loaded through the mount renders with the standard `Vertex` layout (`Mesh.CreateVertexBuffer( count, Vertex[] )`; the overload with a layout argument is obsolete). | |
 | MCP | The main scene camera is scripted by the test scene (moving it has no effect); object ids change on every play session. | Screenshot with the `editor_camera` object's id (re-find it with `find_game_objects` after each `play_start`). |
 

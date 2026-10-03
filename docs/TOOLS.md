@@ -23,6 +23,18 @@ If another process (for example a background subagent) is running the tool, the 
 | `cr2w-sweep <ext>` | Parse every file of an extension (`.w2mesh`, `.w2mi`, `.w2mg`, `.w2ent`, ...); report failures, chunk types, and property types the reader leaves raw (with one hex example each). |
 | `mesh-sweep [n]` | Parse every `.w2mesh`, load its `.buffer`, and check stream bounds, indices, positions, material ids; tallies winding and rebuilt normals. |
 | `mesh-info <path>`, `rc-table <path>`, `rc-dump <path> <row> <rows>` | Chunk table, stream offsets and normal statistics of one mesh; raw `renderChunks` decoding while investigating the layout. |
+| `skin-sweep [n]` | Decode every skinned `.w2mesh` and check entries against the packed chunk table, stream sizes, indices, bone ids, weights, bounds and inverse bind vs `bonePositions`; tallies the odd cases. |
+| `graph-props` | Tally of the scalar properties (blend mode, two-sided, masked ...) and chunk types of every `.w2mg`. |
+| `blend-meshes`, `blend-params`, `blend-instances` | Meshes that reference alpha-blended or additive graphs (with examples); the parameter names those graphs declare; and the parameter values and texture presence on mesh instances using them. |
+| `shader-alpha <graph substring> [tagHex]`, `shader-alpha-sweep`, `shader-alpha-verify <graph substring>...` | Extract a graph's forward pixel shader, disassemble it with `dxc` and print the opacity (and where small enough the colour) as an algebraic expression in parameter, texture, interpolant and global names; sweep all blended graphs used by meshes (report to the scratchpad); check the tracer against a small IR interpreter. Graph paths use backslashes, e.g. `engine\materials\graphs\transparent_reflective`. |
+| `anim-verify [max sets]` | Decode every animation and report coverage of the data bytes, quaternion length and continuity statistics, loop closure, key counts and a comparison with rig bind poses; lists the tracks that fail. Takes a few minutes. |
+| `anim-sweep [max sets]` | Parse every `.w2anims` and tally buffer versions, orientation methods, compression values and frame counts. |
+| `shader-cache-list/-extract/-dump`, `shader-meta-list/-verify/-tags/-extract` | The shader cache containers and the metadata table that maps a graph path and technique tag to vertex and pixel shader keys (see FORMATS "Material graphs"). Extracted blobs go in the scratchpad, never in the repo. |
+| `anim-probe <path.w2anims> [animation] [bones]` | The animation list of a set and, for one animation, its bitwise-compressed track table and first data bytes. |
+| `lod-info <path>` | Per LOD of one mesh: chunk, vertex and triangle counts, materials, and the position-only entries. |
+| `skin-probe <path>` | One skinned mesh: raw trailer, renderChunks entries, the first bytes of each stream, bone names and the first vertices' bone ids and weights. |
+| `rig-sweep` | Parse every `.w2rig` and check parents, counts, quaternion and scale sanity. |
+| `rig-match [n]` | Compare the model-space bind pose of rigs with the inverse bind matrices of skinned meshes (finds a rig containing all the mesh's bone names). |
 | `mesh-png <path> <out.png>`, `mesh-obj <path> <out.obj>` | Software render (front, side, top) or OBJ export of a mesh's first LOD, to check geometry without the engine. |
 | `mat-dump <path>`, `mat-sweep <ext>` | Material parameters of one file; tally of base materials and parameter names/types over all files of an extension. |
 | `tex-sweep` | Inflate every texture in `texture.cache` (25,486; a few minutes). |
