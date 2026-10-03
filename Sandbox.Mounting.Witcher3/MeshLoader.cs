@@ -16,6 +16,35 @@ class MeshLoader( BundleEntry file ) : ResourceLoader<Witcher3Mount>
 	static Vector3 Convert( System.Numerics.Vector3 v ) => new Vector3( v.Y, -v.X, v.Z ) * MetresToInches;
 	static Vector3 ConvertDirection( System.Numerics.Vector3 v ) => new Vector3( v.Y, -v.X, v.Z );
 
+	/// <summary>Skinned vertex: four bone indices and weights as bytes, indices into the model's skeleton.</summary>
+	[System.Runtime.InteropServices.StructLayout( System.Runtime.InteropServices.LayoutKind.Sequential, Pack = 1 )]
+	struct SkinnedVertex
+	{
+		[VertexLayout.Position] public Vector3 Position;
+		[VertexLayout.Normal] public Vector3 Normal;
+		[VertexLayout.Tangent] public Vector4 Tangent;
+		[VertexLayout.TexCoord] public Vector2 TexCoord;
+		[VertexLayout.BlendIndices] public Color32 BlendIndices;
+		[VertexLayout.BlendWeight] public Color32 BlendWeights;
+	}
+
+	/// <summary>Four weights as bytes that add up to 255 (the largest takes the rounding error).</summary>
+	static Color32 PackWeights( ReadOnlySpan<float> w )
+	{
+		Span<int> b = stackalloc int[4];
+		var sum = 0;
+		var largest = 0;
+		for ( var k = 0; k < 4; k++ )
+		{
+			b[k] = (int)MathF.Round( Math.Clamp( w[k], 0, 1 ) * 255 );
+			sum += b[k];
+			if ( b[k] > b[largest] ) largest = k;
+		}
+
+		b[largest] = Math.Clamp( b[largest] + 255 - sum, 0, 255 );
+		return new Color32( (byte)b[0], (byte)b[1], (byte)b[2], (byte)b[3] );
+	}
+
 	protected override object Load()
 	{
 		var mesh = W2Mesh.Parse( file.Bundle.Read( file ) );
@@ -38,6 +67,17 @@ class MeshLoader( BundleEntry file ) : ResourceLoader<Witcher3Mount>
 		var materials = new Dictionary<int, Material>();
 		var engineMeshes = new Dictionary<MeshChunk, Mesh>();
 		var builder = Model.Builder.WithName( Path );
+
+		// Skinned meshes: a skeleton from the best-fitting rig (bind pose in model space, in engine axes and inches), vertices carry skeleton indices.
+		var skeleton = mesh.IsSkinned && mesh.BoneNames.Count > 0 ? Host.Rigs.Build( mesh ) : null;
+		if ( skeleton is not null )
+		{
+			for ( var i = 0; i < skeleton.Names.Length; i++ )
+			{
+				SkeletonAxes.ToEngine( skeleton.ModelBind[i], out var bonePosition, out var boneRotation );
+				builder.AddBone( skeleton.Names[i], new Vector3( bonePosition.X, bonePosition.Y, bonePosition.Z ) * MetresToInches, new Rotation( boneRotation.X, boneRotation.Y, boneRotation.Z, boneRotation.W ), skeleton.Parents[i] < 0 ? null : skeleton.Names[skeleton.Parents[i]] );
+			}
+		}
 
 		foreach ( var lod in lods )
 		{
@@ -66,7 +106,28 @@ class MeshLoader( BundleEntry file ) : ResourceLoader<Witcher3Mount>
 						(indices[t + 1], indices[t + 2]) = (indices[t + 2], indices[t + 1]);
 
 					engineMesh = new Mesh( material );
-					engineMesh.CreateVertexBuffer( vertices.Length, vertices.AsSpan() );
+					if ( skeleton is not null && geometry.BoneIndices is { } boneIds && geometry.BoneWeights is { } boneWeights )
+					{
+						var skinned = new SkinnedVertex[vertices.Length];
+						for ( var i = 0; i < skinned.Length; i++ )
+						{
+							var ids = new byte[4];
+							for ( var k = 0; k < 4; k++ )
+							{
+								var id = boneIds[i * 4 + k];
+								ids[k] = boneWeights[i * 4 + k] > 0 && id < skeleton.MeshBoneToBone.Length ? (byte)skeleton.MeshBoneToBone[id] : (byte)0;
+							}
+
+							skinned[i] = new SkinnedVertex { Position = vertices[i].Position, Normal = vertices[i].Normal, Tangent = new Vector4( ConvertDirection( geometry.Tangents[i] ), 1 ), TexCoord = new Vector2( geometry.Uvs[i].X, geometry.Uvs[i].Y ), BlendIndices = new Color32( ids[0], ids[1], ids[2], ids[3] ), BlendWeights = PackWeights( boneWeights.AsSpan( i * 4, 4 ) ) };
+						}
+
+						engineMesh.CreateVertexBuffer( skinned.Length, skinned.AsSpan() );
+					}
+					else
+					{
+						engineMesh.CreateVertexBuffer( vertices.Length, vertices.AsSpan() );
+					}
+
 					engineMesh.CreateIndexBuffer( geometry.Indices.Length, geometry.Indices.AsSpan() );
 					// CreateVertexBuffer does not compute bounds (only CreateBuffers does), and a mesh with default bounds is culled as a point at the model origin.
 					if ( vertices.Length > 0 )

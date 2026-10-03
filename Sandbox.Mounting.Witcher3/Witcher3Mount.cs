@@ -26,6 +26,11 @@ public class Witcher3Mount : BaseGameMount
 	public BundleIndex Index => _index ?? throw new InvalidOperationException( "The Witcher 3 mount is not mounted" );
 	public TextureCache Textures => _textures ?? throw new InvalidOperationException( "The Witcher 3 mount is not mounted" );
 	public SoundCache Sounds => _sounds ?? throw new InvalidOperationException( "The Witcher 3 mount is not mounted" );
+	RigLibrary? _rigs;
+
+	/// <summary>Every .w2rig, parsed on first use (417 small files), for the skeletons of skinned meshes.</summary>
+	public RigLibrary Rigs => _rigs ??= new RigLibrary( Index );
+
 	public CodebookLibrary Codebooks => _codebooks ?? throw new InvalidOperationException( "The Witcher 3 mount is not mounted" );
 
 	protected override void Initialize( InitializeContext context )
@@ -96,6 +101,19 @@ public class Witcher3Mount : BaseGameMount
 		}
 
 		Log.Info( $"Registered {meshes} .w2mesh models" );
+
+		// Animation sets: a skeleton plus animations, no geometry (for skinned parts to bone-merge onto).
+		var anims = 0;
+		foreach ( var (path, file) in _index.Files )
+		{
+			if ( !path.EndsWith( ".w2anims", StringComparison.OrdinalIgnoreCase ) )
+				continue;
+
+			context.Add( ResourceType.Model, path, new AnimLoader( file ) );
+			anims++;
+		}
+
+		Log.Info( $"Registered {anims} .w2anims models" );
 
 		// Phase 1 test registration: the 220 files in xml.bundle, as plain text.
 		var xml = _index.Bundles.FirstOrDefault( b => Path.GetFileName( b.Path ).Equals( "xml.bundle", StringComparison.OrdinalIgnoreCase ) );
