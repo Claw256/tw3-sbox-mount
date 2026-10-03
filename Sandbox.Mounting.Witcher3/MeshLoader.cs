@@ -352,6 +352,15 @@ static class MeshMaterials
 		return material;
 	}
 
+	/// <summary>A plain opaque material on the mount shader with one diffuse texture (terrain tiles).</summary>
+	public static Material CreateTerrain( string name, Texture diffuse )
+	{
+		var material = CreateMaterial( name, "shaders/tw3_standard.shader" ) ?? Material.Create( name, "shaders/complex.shader" );
+		material.Set( "g_tColor", diffuse );
+		material.Set( "g_tNormal", FlatNormal );
+		return material;
+	}
+
 	static Texture? Load( string depotPath )
 	{
 		try

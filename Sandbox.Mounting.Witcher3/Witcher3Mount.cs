@@ -31,6 +31,23 @@ public class Witcher3Mount : BaseGameMount
 	/// <summary>Every .w2rig, parsed on first use (417 small files), for the skeletons of skinned meshes.</summary>
 	public RigLibrary Rigs => _rigs ??= new RigLibrary( Index );
 
+	List<(string Directory, BundleEntry Entry)>? _worldFiles;
+	readonly Dictionary<string, W2WorldTerrain> _terrains = new();
+
+	/// <summary>The terrain parameters of the world a tile belongs to: the .w2w in the nearest enclosing folder of the tile (levels/prolog_village/prolog_village.w2w for levels/prolog_village/terrain_tiles/...). Parsed on first use.</summary>
+	public W2WorldTerrain? TerrainFor( string tilePath )
+	{
+		_worldFiles ??= Index.Files.Where( f => f.Key.EndsWith( ".w2w", StringComparison.OrdinalIgnoreCase ) ).Select( f => (Directory: f.Key[..(f.Key.LastIndexOf( '/' ) + 1)], Entry: f.Value) ).ToList();
+		var owner = _worldFiles.Where( w => tilePath.StartsWith( w.Directory, StringComparison.OrdinalIgnoreCase ) ).OrderByDescending( w => w.Directory.Length ).FirstOrDefault();
+		if ( owner.Entry is null )
+			return null;
+
+		if ( !_terrains.TryGetValue( owner.Directory, out var terrain ) )
+			_terrains[owner.Directory] = terrain = W2World.Parse( owner.Entry.Bundle.Read( owner.Entry ) ).Terrain;
+
+		return terrain;
+	}
+
 	public CodebookLibrary Codebooks => _codebooks ?? throw new InvalidOperationException( "The Witcher 3 mount is not mounted" );
 
 	protected override void Initialize( InitializeContext context )
@@ -114,6 +131,19 @@ public class Witcher3Mount : BaseGameMount
 		}
 
 		Log.Info( $"Registered {anims} .w2anims models" );
+
+		// Terrain tiles: one model per .w2ter with the tile's vertices in world space.
+		var tiles = 0;
+		foreach ( var (path, file) in _index.Files )
+		{
+			if ( !path.EndsWith( ".w2ter", StringComparison.OrdinalIgnoreCase ) )
+				continue;
+
+			context.Add( ResourceType.Model, path, new TerrainTileLoader( file ) );
+			tiles++;
+		}
+
+		Log.Info( $"Registered {tiles} .w2ter terrain tiles" );
 
 		// Phase 1 test registration: the 220 files in xml.bundle, as plain text.
 		var xml = _index.Bundles.FirstOrDefault( b => Path.GetFileName( b.Path ).Equals( "xml.bundle", StringComparison.OrdinalIgnoreCase ) );
