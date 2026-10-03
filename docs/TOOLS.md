@@ -79,3 +79,4 @@ Run through the MCP `console_command` tool, then read results with `read_console
 | `anim-pose <set> <animation> [time] [bone filter]` | The pose of an animation composed in RED space (root held at bind pose; `TW3_KEEP_ROOT=1` keeps its track), with the first tracks' keys. |
 | `skin-stick <rig> <mesh...\|prefix/>` | Share of vertex weight on bones that neither the rig nor an ancestor in the mesh skeleton can drive (would stay behind in an animation); prefix mode lists meshes with stuck vertices. |
 | `rig-find <bone>` | Rigs that contain a bone name. |
+| `terrain-orient <w2w path> [max objects]` | Lay the stitched heightmap on the world in all eight orientations and report how well placed static meshes sit on the ground (the measurement behind the tile orientation). |
