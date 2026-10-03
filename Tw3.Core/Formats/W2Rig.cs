@@ -64,17 +64,52 @@ public sealed class W2Rig
 		return new W2Rig( names, parents, bind );
 	}
 
+	/// <summary>Bone indices ordered so that every bone comes after its parent (the rig file does not always list parents first), keeping the file order otherwise.</summary>
+	public int[] ParentFirstOrder()
+	{
+		var order = new List<int>( BoneNames.Count );
+		var seen = new bool[BoneNames.Count];
+
+		void Visit( int i, int depth )
+		{
+			if ( seen[i] )
+				return;
+
+			seen[i] = true;
+			if ( Parents[i] >= 0 && Parents[i] < seen.Length && depth < seen.Length )
+				Visit( Parents[i], depth + 1 );
+
+			order.Add( i );
+		}
+
+		for ( var i = 0; i < seen.Length; i++ )
+			Visit( i, 0 );
+
+		return order.ToArray();
+	}
+
 	/// <summary>Model-space (bind pose) matrix of every bone: local scale, rotation, translation, then the parent's matrix (row-vector convention).</summary>
 	public System.Numerics.Matrix4x4[] ModelBind()
 	{
 		var result = new System.Numerics.Matrix4x4[BoneNames.Count];
-		for ( var i = 0; i < result.Length; i++ )
+		var done = new bool[result.Length];
+
+		// A parent can come after its child in the file, so resolve parents first (depth is bounded to stop a cycle).
+		System.Numerics.Matrix4x4 Resolve( int i, int depth )
 		{
+			if ( done[i] )
+				return result[i];
+
 			var t = LocalBind[i];
 			var local = System.Numerics.Matrix4x4.CreateScale( t.Scale ) * System.Numerics.Matrix4x4.CreateFromQuaternion( t.Rotation ) * System.Numerics.Matrix4x4.CreateTranslation( t.Translation );
 			var parent = Parents[i];
-			result[i] = parent >= 0 && parent < i ? local * result[parent] : local;
+			result[i] = parent >= 0 && parent < result.Length && parent != i && depth < result.Length ? local * Resolve( parent, depth + 1 ) : local;
+			done[i] = true;
+			return result[i];
 		}
+
+		for ( var i = 0; i < result.Length; i++ )
+			Resolve( i, 0 );
 
 		return result;
 	}
