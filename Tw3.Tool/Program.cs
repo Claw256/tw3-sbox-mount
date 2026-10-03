@@ -95,6 +95,7 @@ if ( command == "mat-sweep" ) return MatSweep.Run( args[1] );
 if ( command == "mesh-png" ) return MeshView.Png( args[1], args[2] );
 if ( command == "mesh-obj" ) return MeshView.Obj( args[1], args[2] );
 if ( command == "cr2w-dump" ) return Cr2wDebug.Dump( args[1] );
+if ( command.StartsWith( "world-" ) ) return WorldProbe.Run( args );
 if ( command == "xbm-scan" ) return XbmScan.Run( @"D:\Games\Steam\steamapps\common\The Witcher 3\content\content0\bundles", Path.Combine( content0, "texture.cache" ) );
 
 // Tw3.Tool exts               - file counts by extension across all bundles
