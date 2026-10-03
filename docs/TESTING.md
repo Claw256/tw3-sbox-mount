@@ -50,11 +50,13 @@ Run through the sbox MCP in play mode (`tw3_model`, `tw3_modelsweep`, `tw3_matin
 - **CR2W values:** `cr2w-sweep` requires every property value to consume its bytes exactly; types that do not fit stay raw and are tallied, so gaps are visible rather than silent.
 
 ## Known gaps in testing (be honest about these)
-- Phase 4 is only partly verified live (see "Phase 4 live results" above): geometry draws; texturing, winding after the fix, UVs, LODs and normal maps are still to check.
+- **Verified live** (see the live sections below): textures, winding, UVs, axis conversion, bounds, LOD switching, multi-material meshes, alpha test, two-sided is set from the graph, alpha/additive blending, the water profile, skinned meshes in bind pose.
+- **Not verified live:** two-sided rendering on a real two-sided mesh; additive blending on a real additive mesh (the djin sphere looked alpha-blended); the river, glow-plane and world-transparency opacity profiles; the hair and beard meshes; the Geralt shirt; very large meshes; depth sorting between several blended objects; the normal-map green channel (judged by eye on one texture only); sRGB of diffuse textures; skinning and animation (nothing with bones has been spawned: `AddBone`, the blend-weight vertex layout and `AnimationBuilder` are untried).
 - Nobody has **listened** to any decoded audio. PTADPCM has no independent decoder to compare against.
 - The editor Asset Browser's **Mounts** section has not been checked by eye (the MCP cannot see mounted assets).
 - `SoundFile.Duration` is unusable for mounted sounds, so engine-side lengths are unchecked (lengths were verified offline).
-- Array mip levels cannot be tested because arrays are uploaded with one mip.
+- Array mip levels cannot be tested because arrays are uploaded with one mip (still true on 26.10.02).
+- No automated regression battery exists for the phase 4/5 work: the offline tools (`skin-sweep`, `rig-sweep`, `anim-verify`, `shader-meta-verify`, `shader-alpha-verify`) are the closest, and each takes seconds to minutes; `anim-verify` and `shader-alpha-sweep` take longest.
 
 ## Offline results, phase 4 tail and phase 5 start (2026-10-02, no editor connected; the sbox MCP refused the connection)
 - **Sweep failure tally:** `sbox-dev.log` holds 134 `skinned mesh` and 1 `no geometry` exceptions for the 135 failures of `tw3_modelsweep 500`: nothing unexpected. (Skinned meshes now decode, see below, so they will no longer throw after the next deploy.)
@@ -102,3 +104,8 @@ Run through the sbox MCP in play mode (`tw3_model`, `tw3_modelsweep`, `tw3_matin
 - **Verified live:** the Skellige building (solid walls, stone/wood/thatch textures), fountain (grey stone), a hanging merchant sign (salamander emblem upright, so UV orientation is right) and a signpost all render correctly; the triangle winding swap and `g_tColor`/`g_tNormal` are right. A far view (~2,900 units) keeps the building intact.
 - `tw3_modelsweep 500`: 510 sampled, 375 ok, 135 failed (failure causes not yet tallied; earlier samples were only skinned/empty meshes).
 - Not yet done: `MeshLoader` still uses the stock complex shader (move to `tw3_standard`), normal-map channel layout check, confirming LODs actually switch.
+
+## Live: skeletons, skinned parts and one animation (2026-10-03, build 26.10.02)
+- Hand-made 3-bone strip with u8 blend indices bends under a two-frame animation (default and `tw3_standard` shaders). Probes in `tw3_editor_test\Code\Tw3SkelProbe.cs`.
+- Geralt's head, a villager torso and a forearm piece load as skinned models in bind pose at consistent scale and height (82, 21 and 36 bones). Bending the `jaw` bone moves only the chin and lower lip (weight remapping verified by eye).
+- `man_heavy_movement.w2anims` loads as a skeleton-plus-animations model (rig `man_base`, 94 bones, 4 animations of 39 frames); the torso part bone-merged onto it follows it; engine bone positions agree with the offline pose to 4 digits. Not verified: the walk looking right over a full cycle by eye, the root-motion removal, head parts (facial bones do not follow), interpolation, the bad tracks listed in FORMATS.md.

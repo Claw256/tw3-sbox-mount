@@ -72,3 +72,10 @@ Run through the MCP `console_command` tool, then read results with `read_console
 | `tw3_layout cube\|array` | Experiment: find the engine's byte order for cube/array data with unique colours per face and mip. |
 | `tw3_r16test`, `tw3_pcmtest` | Experiments: R16F readback behaviour; PCM sound creation at various lengths and channel counts. |
 | `tw3_snd <path>`, `tw3_sndsweep <n> [filter]`, `tw3_play <path>` | Load a mounted sound / sweep sounds and count unplayable ones / play one (play mode) and report the handle. |
+| `skel-check [n]` | Build the skeleton plan (`RigLibrary`, `SkeletonPlan`) for every skinned mesh and check index validity, parent order, bone limit (largest 252) and the RED to engine conversion. |
+| `skel-mesh <mesh path>` | The rig chosen for one skinned mesh and its first bones. |
+| `rig-dump <rig path> [name filter]` | Model-space and local bind transforms of a rig's bones. |
+| `anim-list [path filter] [n]` | Animation sets with their bone count and the rig chosen for them. |
+| `anim-pose <set> <animation> [time] [bone filter]` | The pose of an animation composed in RED space (root held at bind pose; `TW3_KEEP_ROOT=1` keeps its track), with the first tracks' keys. |
+| `skin-stick <rig> <mesh...\|prefix/>` | Share of vertex weight on bones that neither the rig nor an ancestor in the mesh skeleton can drive (would stay behind in an animation); prefix mode lists meshes with stuck vertices. |
+| `rig-find <bone>` | Rigs that contain a bone name. |

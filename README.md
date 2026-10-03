@@ -3,15 +3,15 @@
 A local-only game mount that lets s&box load the player's own *The Witcher 3: Wild Hunt — Remastered* assets (Steam app 292030) by converting them at runtime in pure C#.
 It reads the install in place and stores nothing. Goal: textures, models, sounds, the world, NPCs and a playable Geralt, in stages.
 
-## Status (2026-10-02)
+## Status (2026-10-03)
 | Phase | State |
 |---|---|
 | 1. Archives (bundles) | **Done, verified.** All 365,866 entries across 31 bundles decompress and match their CRC32. |
 | 2. Textures | **Done, verified live.** 26,358 textures: 2D, cube maps, texture arrays (mip 0 only), and 872 `.xbm` with inline pixels. |
 | 3. Sound | **Done, verified live** (never listened to). 26,933 sounds from loose `.wem` files and Wwise soundbanks: Vorbis, Opus and PTADPCM. |
-| 4. CR2W meshes and models | **Models draw live; texturing being finished.** Typed CR2W reader (0 failures over 52,302 files); static `.w2mesh` decoder; the mount registers 26,496 meshes and loads them (302-sample sweep: only skinned/empty ones fail). Custom shaders work when compiled in the editor and shipped as `.shader_c` (`tw3_standard.shader`). Winding, materials and UV fixes await a restart to verify. Skinned meshes (6,730) wait for phase 5. |
-| 5. Skinned meshes, rigs, animations | Not started. |
-| 6. World (terrain, layers, foliage, collision) | Not started. |
+| 4. CR2W meshes, models, materials | **Done except material polish.** Typed CR2W reader (0 failures over 52,302 files); static and skinned `.w2mesh` decoders; the mount registers 26,496 meshes (live sweep: 509 of 510 sampled load, the failure has no geometry) and draws them with the mount shader `tw3_standard` (textures, normal maps, alpha test, two-sided, alpha and additive blending, per-mesh bounds, LODs). Blended opacity is exact for only a few graphs (water, rivers, glow planes); extra material parameters (tint masks, detail normals, specular) are not done. |
+| 5. Skinned meshes, rigs, animations | **Decoded offline, not yet in the engine.** Skinned geometry, bone names and inverse binds for all 6,730 skinned meshes; all 417 `.w2rig` skeletons; `.w2anims` keyframes for 25,303 of 25,305 animations (gaps documented). Skinned meshes draw only in bind pose without bones; skeleton, skinning and animation playback are not built. |
+| 6. World (terrain, layers, foliage, collision) | **Not started; this is the END GOAL: import the entire game map.** Only an inventory exists: 10 world definitions (`.w2w`), 5,705 terrain tiles (`.w2ter`), 34,627 layers (`.w2l`), 16,616 `.flyr`, 546 SpeedTree `.srt`, navigation, occlusion and collision files. Roadmap in the plan (White Orchard first). |
 | 7. Geralt gameplay | Not started. |
 
 Details and the plan: `C:\Users\Rexami\.claude\plans\i-want-to-create-crispy-reef.md`.
@@ -23,7 +23,7 @@ tw3_mount\
   Tw3.Core\                    pure format code, no s&box dependency; compiled into the mount as LINKED SOURCE
     Archive\                   bundles, texture.cache, soundspc.cache, DDS, texture layout, banks
     Audio\                     Wwise Vorbis -> Ogg, Wwise Opus, PTADPCM, downmix, codebook library
-    CR2W\  Formats\            CR2W container reader, .xbm, software BC1-BC5 decoders
+    CR2W\  Formats\            CR2W container and typed property reader; .xbm, BC1-BC5 decoders, .w2mesh (static and skinned), .w2rig, .w2anims
     ThirdParty\Concentus\      vendored C# Opus decoder (BSD-3-style licence in that folder)
   Tw3.Tool\                    offline dev CLI (scans, sweeps, validators)
   tw3_editor_test\             s&box project used for live testing; Code\Tw3Probe.cs has the console probe commands
@@ -51,4 +51,4 @@ If the editor is running it locks the DLL; see the rename trick in [docs/ENGINE_
 
 ## Known limits
 Texture arrays have one mip level (installed engine quirk). 4/6-channel Opus is downmixed to stereo. BC7/BC6H cube maps would not load (none exist). Audio was verified by decoders and ffmpeg, not by ear; PTADPCM has no independent reference.
-The editor Asset Browser's Mounts section has not been checked by eye.
+The editor Asset Browser's Mounts section has not been checked by eye. The mount's code cannot be reloaded in the editor (deploy, then restart it). Blended materials (water, glass, effects) only partly match the game: the exact opacity formulas are recovered from the game's compiled shaders (see docs/FORMATS.md) but reproduced for about 20% of the meshes that use them. Skinned meshes draw in bind pose only.
