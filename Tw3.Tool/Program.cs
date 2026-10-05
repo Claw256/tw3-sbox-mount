@@ -83,6 +83,8 @@ if ( command == "lod-info" ) return SkinProbe.LodInfo( args[1] );
 if ( command == "rig-sweep" ) return RigProbe.Sweep();
 if ( command == "rig-match" ) return RigProbe.Match( args.Length > 1 ? int.Parse( args[1] ) : 0 );
 if ( command == "skel-check" ) return SkelCheck.Run( args.Length > 1 ? int.Parse( args[1] ) : 0 );
+if ( command == "array-layout" ) return ArrayLayout.Run( args[1], args.Length > 2 ? int.Parse( args[2] ) : 6 );
+if ( command == "terrain-control" ) return TerrainControl.Run( args[1], args[2..] );
 if ( command == "terrain-orient" ) return TerrainOrient.Run( args[1], args.Length > 2 ? int.Parse( args[2] ) : 20000 );
 if ( command == "rig-find" ) return RigFind.Run( args[1] );
 if ( command == "skin-stick" ) return SkinStick.Run( args[1], args[2..] );
