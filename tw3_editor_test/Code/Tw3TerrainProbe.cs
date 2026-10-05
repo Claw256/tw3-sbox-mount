@@ -47,3 +47,25 @@ public static class Tw3TerrainProbe
 			go.Destroy();
 	}
 }
+
+public static class Tw3TerrainInfo
+{
+	/// <summary>tw3_terrain_info - logs the shader and the g_tControl, g_tMacro and ground slice textures of the first tile's materials.</summary>
+	[ConCmd( "tw3_terrain_info" )]
+	public static void Info()
+	{
+		var go = Game.ActiveScene.GetAllObjects( true ).FirstOrDefault( o => o.Name == "tw3_terrain" );
+		var model = go?.Components.Get<ModelRenderer>()?.Model;
+		if ( model is null ) { Log.Warning( "tw3_terrain_info: no tile" ); return; }
+
+		foreach ( var m in model.Materials )
+		{
+			Log.Info( $"tw3_terrain_info: material {m.Name} shader={m.ShaderName}" );
+			foreach ( var name in new[] { "g_tControl", "g_tMacro", "g_tGround0", "g_tGround5", "g_tGround30" } )
+			{
+				var t = m.GetTexture( name );
+				Log.Info( $"  {name}: {(t is null ? "null" : $"{t.Width}x{t.Height} depth {t.Depth} {t.ImageFormat}")}" );
+			}
+		}
+	}
+}
