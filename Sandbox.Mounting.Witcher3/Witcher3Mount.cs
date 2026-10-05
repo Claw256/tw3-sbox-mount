@@ -31,9 +31,54 @@ public class Witcher3Mount : BaseGameMount
 	/// <summary>Every .w2rig, parsed on first use (417 small files), for the skeletons of skinned meshes.</summary>
 	public RigLibrary Rigs => _rigs ??= new RigLibrary( Index );
 
+	TextureCacheEntry? _arrayBlobEntry;
+	byte[]? _arrayBlob;
+
+	/// <summary>All pixels of an array texture (every slice, every mip). The last one read is kept, since the slices of one array are loaded one after another.</summary>
+	public byte[] ArrayPixels( TextureCacheEntry entry )
+	{
+		if ( _arrayBlob is null || !ReferenceEquals( _arrayBlobEntry, entry ) )
+		{
+			_arrayBlob = Textures.ReadPixels( entry );
+			_arrayBlobEntry = entry;
+		}
+
+		return _arrayBlob;
+	}
+
 	List<(string Directory, BundleEntry Entry)>? _worldFiles;
 	readonly Dictionary<string, W2WorldTerrain> _terrains = new();
 
+
+	readonly Dictionary<string, string?> _groundArrays = new();
+
+	/// <summary>
+	/// The ground diffuse texture array of the world a tile belongs to: the "diffuse" CTextureArray import of the world's own terrain_material.w2mg (next to the .w2w), as a depot path, or null.
+	/// </summary>
+	public string? GroundArrayFor( string tilePath )
+	{
+		_worldFiles ??= Index.Files.Where( f => f.Key.EndsWith( ".w2w", StringComparison.OrdinalIgnoreCase ) ).Select( f => (Directory: f.Key[..(f.Key.LastIndexOf( '/' ) + 1)], Entry: f.Value) ).ToList();
+		var owner = _worldFiles.Where( w => tilePath.StartsWith( w.Directory, StringComparison.OrdinalIgnoreCase ) ).OrderByDescending( w => w.Directory.Length ).FirstOrDefault();
+		if ( owner.Entry is null )
+			return null;
+
+		if ( _groundArrays.TryGetValue( owner.Directory, out var known ) )
+			return known;
+
+		string? found = null;
+		if ( Index.TryGet( owner.Directory + "terrain_material.w2mg", out var graph ) )
+		{
+			var file = Tw3.CR2W.Cr2wFile.Parse( graph.Bundle.Read( graph ) );
+			foreach ( var chunk in file.Chunks.Where( c => c.TypeName == "CMaterialParameterTextureArray" ) )
+			{
+				var tree = Tw3.CR2W.Cr2wReader.ReadChunk( file, chunk, out _ );
+				if ( tree.Get( "parameterName" ) is Tw3.CR2W.Cr2wScalar { Text: "diffuse" } && tree.Get( "texture" ) is Tw3.CR2W.Cr2wScalar { Integer: < 0 and var handle } && -handle <= file.Imports.Count )
+					found = BundleIndex.NormalizePath( file.Imports[(int)(-handle - 1)].Path );
+			}
+		}
+
+		return _groundArrays[owner.Directory] = found;
+	}
 	/// <summary>The terrain parameters of the world a tile belongs to: the .w2w in the nearest enclosing folder of the tile (levels/prolog_village/prolog_village.w2w for levels/prolog_village/terrain_tiles/...). Parsed on first use.</summary>
 	public W2WorldTerrain? TerrainFor( string tilePath )
 	{
@@ -87,6 +132,9 @@ public class Witcher3Mount : BaseGameMount
 			}
 
 			context.Add( ResourceType.Texture, _textures.Paths[i], new CachedTextureLoader( entry, kind ) );
+			if ( kind == TextureKind.Array )
+				for ( var slice = 0; slice < entry.SliceCount; slice++ )
+					context.Add( ResourceType.Texture, $"{_textures.Paths[i]}.slice{slice}", new ArraySliceLoader( entry, slice ) );
 		}
 
 		// An .xbm in a bundle is just a header when texture.cache holds its pixels (it is already registered above
@@ -352,5 +400,22 @@ class CachedTextureLoader( TextureCacheEntry entry, TextureKind kind ) : Resourc
 			.WithData( data )
 			.WithStaticUsage()
 			.Finish();
+	}
+}
+
+/// <summary>
+/// One slice of a texture array as a 2D texture with its own mip chain. A mount cannot set the render attributes an array texture needs in a shader, and the engine
+/// builds arrays without mips, so shaders that want an array (the terrain's ground textures) take one 2D texture per slice instead. Registered as <c>&lt;array path&gt;.slice&lt;n&gt;</c>.
+/// </summary>
+class ArraySliceLoader( TextureCacheEntry entry, int slice ) : ResourceLoader<Witcher3Mount>
+{
+	protected override object Load()
+	{
+		var chain = TextureLayout.ChainSize( entry );
+		var all = Host.ArrayPixels( entry );
+		if ( all.Length != chain * entry.SliceCount )
+			throw new InvalidDataException( $"{entry.Name}: {all.Length} bytes isn't {entry.SliceCount} x {chain}" );
+
+		return TextureLoader.FromDds( Dds.Build( entry with { SliceCount = 1 }, TextureLayout.ArraySlice( entry, all, slice ) ) );
 	}
 }

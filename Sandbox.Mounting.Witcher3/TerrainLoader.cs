@@ -55,8 +55,11 @@ partial class TerrainTileLoader( BundleEntry file ) : ResourceLoader<Witcher3Mou
 			return world.LowestElevation + h * scale;
 		}
 
-		var diffuse = ReadColour( path, tile );
-		var material = MeshMaterials.CreateTerrain( $"{path}.vmat", diffuse );
+		var macro = ReadColour( path, tile );
+		var control = ReadControl( path, tile, out var controlRes );
+		var groundPath = Host.GroundArrayFor( path );
+
+		var material = MeshMaterials.CreateTerrain( $"{path}.vmat", macro, control, controlRes, groundPath, groundPath is not null && Host.Textures.ByPath.TryGetValue( groundPath, out var groundEntry ) ? groundEntry.SliceCount : 0, world.TextureParams );
 
 		var builder = Model.Builder.WithName( Path );
 		BBox? all = null;
@@ -141,6 +144,23 @@ partial class TerrainTileLoader( BundleEntry file ) : ResourceLoader<Witcher3Mou
 		{
 			return null;
 		}
+	}
+
+	/// <summary>The level-0 control map as an RGBA8 texture (R = low byte, G = high byte of each 16-bit word; the shader reads it with Load, no filtering).</summary>
+	Texture ReadControl( string path, W2Terrain tile, out int resolution )
+	{
+		var level = tile.Levels[0];
+		resolution = level.Resolution;
+		var words = W2Terrain.ReadU16Map( Host.Index.Read( tile.BufferPath( path, level.ControlBuffer ) ), level.Resolution );
+		var pixels = new byte[words.Length * 4];
+		for ( var i = 0; i < words.Length; i++ )
+		{
+			pixels[i * 4] = (byte)(words[i] & 0xFF);
+			pixels[i * 4 + 1] = (byte)(words[i] >> 8);
+			pixels[i * 4 + 3] = 255;
+		}
+
+		return Texture.Create( level.Resolution, level.Resolution, ImageFormat.RGBA8888 ).WithData( pixels ).WithMips( 1 ).WithStaticUsage().Finish();
 	}
 
 	/// <summary>The largest colour map of the tile (BC1) as an RGBA8 texture, or white when the tile has none.</summary>

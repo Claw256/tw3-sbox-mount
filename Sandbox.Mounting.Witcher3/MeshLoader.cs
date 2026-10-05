@@ -361,6 +361,37 @@ static class MeshMaterials
 		return material;
 	}
 
+	/// <summary>
+	/// A terrain tile's material: the mount's terrain shader with the tile's control map, its macro colour map and the world's ground textures, one 2D texture per slice of the ground array
+	/// (<c>&lt;array&gt;.slice&lt;n&gt;</c>, see ArraySliceLoader) bound as g_tGround0 ... g_tGround30. Falls back to the macro map on the plain shader when the ground textures are missing.
+	/// </summary>
+	public static Material CreateTerrain( string name, Texture macro, Texture control, int controlRes, string? groundArray, int groundSlices, IReadOnlyList<float[]> textureParams )
+	{
+		var material = groundArray is not null ? CreateMaterial( name, "shaders/tw3_terrain.shader" ) : null;
+		if ( material is null )
+			return CreateTerrain( name, macro );
+
+		material.Set( "g_tControl", control );
+		material.Set( "g_tMacro", macro );
+		material.Set( "g_flControlRes", (float)controlRes );
+		// Slope blend width per ground texture: val.x of the world's textureParams entries (read from the game's pixel shader), four to a vector.
+		for ( var vector = 0; vector < 8; vector++ )
+		{
+			float Soft( int k ) => vector * 4 + k < textureParams.Count ? textureParams[vector * 4 + k][0] : 0.25f;
+			material.Set( $"g_vSoft{vector}", new Vector4( Soft( 0 ), Soft( 1 ), Soft( 2 ), Soft( 3 ) ) );
+		}
+
+		for ( var slice = 0; slice < Math.Min( groundSlices, 31 ); slice++ )
+			if ( Load( $"{groundArray}.slice{slice}" ) is { } ground )
+				material.Set( $"g_tGround{slice}", ground );
+
+		return material;
+	}
+
+
+	/// <summary>Loads a mounted texture by depot path (arrays included), or null.</summary>
+	public static Texture? LoadTexture( string depotPath ) => Load( depotPath );
+
 	static Texture? Load( string depotPath )
 	{
 		try
