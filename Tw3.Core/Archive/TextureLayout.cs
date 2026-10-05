@@ -118,7 +118,10 @@ public static class TextureLayout
 		return output;
 	}
 
-	/// <summary>Mip 0 of every slice, back to back.</summary>
+	/// <summary>
+	/// Mip 0 of every slice, back to back. The cache stores arrays mip-major, like cubes (measured with Tw3.Tool array-layout: for the 31-slice world ground array the mip 1 of slice s
+	/// matches the mean colour of its mip 0 only at byte 31 * mip0 + s * mip1): all slices of mip 0 first, then all slices of mip 1, and so on. So mip 0 is simply the first n * mip0 bytes.
+	/// </summary>
 	public static byte[] ArrayMip0( TextureCacheEntry e, byte[] pixels )
 	{
 		var chain = ChainSize( e );
@@ -126,9 +129,27 @@ public static class TextureLayout
 		if ( pixels.Length != chain * e.SliceCount )
 			throw new InvalidDataException( $"{e.Name}: {pixels.Length} bytes isn't {e.SliceCount} x {chain}" );
 
-		var output = new byte[mip0 * e.SliceCount];
-		for ( var s = 0; s < e.SliceCount; s++ )
-			Buffer.BlockCopy( pixels, s * chain, output, s * mip0, mip0 );
+		return pixels.AsSpan( 0, mip0 * e.SliceCount ).ToArray();
+	}
+
+	/// <summary>One slice of an array with its whole mip chain (mip 0 first), picked out of the mip-major cache layout.</summary>
+	public static byte[] ArraySlice( TextureCacheEntry e, byte[] pixels, int slice )
+	{
+		var chain = ChainSize( e );
+		if ( pixels.Length != chain * e.SliceCount || slice < 0 || slice >= e.SliceCount )
+			throw new InvalidDataException( $"{e.Name}: {pixels.Length} bytes isn't {e.SliceCount} x {chain}, or slice {slice} is out of range" );
+
+		var output = new byte[chain];
+		int w = e.Width, h = e.Height, planeStart = 0, at = 0;
+		for ( var m = 0; m < e.MipCount; m++ )
+		{
+			var size = MipSize( e.FormatByte, w, h );
+			Buffer.BlockCopy( pixels, planeStart + slice * size, output, at, size );
+			planeStart += e.SliceCount * size;
+			at += size;
+			w = Math.Max( 1, w / 2 );
+			h = Math.Max( 1, h / 2 );
+		}
 
 		return output;
 	}
