@@ -3,15 +3,15 @@
 A local-only game mount that lets s&box load the player's own *The Witcher 3: Wild Hunt — Remastered* assets (Steam app 292030) by converting them at runtime in pure C#.
 It reads the install in place and stores nothing. Goal: textures, models, sounds, the world, NPCs and a playable Geralt, in stages.
 
-## Status (2026-10-03)
+## Status (2026-10-05)
 | Phase | State |
 |---|---|
 | 1. Archives (bundles) | **Done, verified.** All 365,866 entries across 31 bundles decompress and match their CRC32. |
-| 2. Textures | **Done, verified live.** 26,358 textures: 2D, cube maps, texture arrays (mip 0 only), and 872 `.xbm` with inline pixels. |
+| 2. Textures | **Done, verified live.** 26,358 textures: 2D, cube maps, texture arrays (mip 0, plus per-slice 2D textures with mips), and 872 `.xbm` with inline pixels. |
 | 3. Sound | **Done, verified live** (never listened to). 26,933 sounds from loose `.wem` files and Wwise soundbanks: Vorbis, Opus and PTADPCM. |
 | 4. CR2W meshes, models, materials | **Done except material polish.** Typed CR2W reader (0 failures over 52,302 files); static and skinned `.w2mesh` decoders; the mount registers 26,496 meshes (live sweep: 509 of 510 sampled load, the failure has no geometry) and draws them with the mount shader `tw3_standard` (textures, normal maps, alpha test, two-sided, alpha and additive blending, per-mesh bounds, LODs). Blended opacity is exact for only a few graphs (water, rivers, glow planes); extra material parameters (tint masks, detail normals, specular) are not done. |
-| 5. Skinned meshes, rigs, animations | **Decoded offline, not yet in the engine.** Skinned geometry, bone names and inverse binds for all 6,730 skinned meshes; all 417 `.w2rig` skeletons; `.w2anims` keyframes for 25,303 of 25,305 animations (gaps documented). Skinned meshes draw only in bind pose without bones; skeleton, skinning and animation playback are not built. |
-| 6. World (terrain, layers, foliage, collision) | **Not started; this is the END GOAL: import the entire game map.** Only an inventory exists: 10 world definitions (`.w2w`), 5,705 terrain tiles (`.w2ter`), 34,627 layers (`.w2l`), 16,616 `.flyr`, 546 SpeedTree `.srt`, navigation, occlusion and collision files. Roadmap in the plan (White Orchard first). |
+| 5. Skinned meshes, rigs, animations | **In the engine, partly verified live.** Skinned parts spawn with real skeletons (rig chosen by bone coverage, hierarchy of missing bones from further rigs, bind from the mesh's inverse binds); a `.w2anims` set becomes a skeleton-plus-animations model and one walk cycle plays on it with parts bone-merged (engine bone positions match the offline pose to 4 digits). Open: face and cloth animation, entities (`.w2ent`) for proper rigs and part lists, the animation decode gaps, interpolation. |
+| 6. World (terrain, layers, foliage, collision) | **Terrain is in the engine; the rest is decoded offline only. END GOAL: import the entire game map.** White Orchard's 256 terrain tiles (2 x 2 km) load as world-space models in 1.5 s and are splatted with the world's real ground textures through the game's own control-map layout (decoded from its pixel shader; looks plausible, brightness, normals and exact blending unverified). Decoded offline: world definitions, layer tree, `.w2l` entities and packed static objects (1.49 M), `.flyr` foliage cells (21 M instances), terrain tiles. Not done: placing objects, vegetation (`.srt`), water, sky, collision, streaming, the other worlds. |
 | 7. Geralt gameplay | Not started. |
 
 Details and the plan: `C:\Users\Rexami\.claude\plans\i-want-to-create-crispy-reef.md`.
@@ -50,5 +50,5 @@ If the editor is running it locks the DLL; see the rename trick in [docs/ENGINE_
 - [THIRD_PARTY.md](THIRD_PARTY.md): licences. **Rule: clean-room from verified layouts; GPL tools are reading only.**
 
 ## Known limits
-Texture arrays have one mip level (installed engine quirk). 4/6-channel Opus is downmixed to stereo. BC7/BC6H cube maps would not load (none exist). Audio was verified by decoders and ffmpeg, not by ear; PTADPCM has no independent reference.
-The editor Asset Browser's Mounts section has not been checked by eye. The mount's code cannot be reloaded in the editor (deploy, then restart it). Blended materials (water, glass, effects) only partly match the game: the exact opacity formulas are recovered from the game's compiled shaders (see docs/FORMATS.md) but reproduced for about 20% of the meshes that use them. Skinned meshes draw in bind pose only.
+Texture arrays upload without mips (installed engine quirk); the mount also serves every array slice as its own 2D texture with mips (`<array>.slice<n>`). 4/6-channel Opus is downmixed to stereo. BC7/BC6H cube maps would not load (none exist). Audio was verified by decoders and ffmpeg, not by ear; PTADPCM has no independent reference.
+The editor Asset Browser's Mounts section has not been checked by eye. The mount's code cannot be reloaded in the editor (deploy, then restart it). Blended materials (water, glass, effects) only partly match the game: the exact opacity formulas are recovered from the game's compiled shaders (see docs/FORMATS.md) but reproduced for about 20% of the meshes that use them. Faces and cloth do not animate.

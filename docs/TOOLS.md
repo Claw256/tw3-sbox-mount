@@ -80,3 +80,5 @@ Run through the MCP `console_command` tool, then read results with `read_console
 | `skin-stick <rig> <mesh...\|prefix/>` | Share of vertex weight on bones that neither the rig nor an ancestor in the mesh skeleton can drive (would stay behind in an animation); prefix mode lists meshes with stuck vertices. |
 | `rig-find <bone>` | Rigs that contain a bone name. |
 | `terrain-orient <w2w path> [max objects]` | Lay the stitched heightmap on the world in all eight orientations and report how well placed static meshes sit on the ground (the measurement behind the tile orientation). |
+| `terrain-control <array path> <tile path>...` | Bit-field histograms of the control maps, a neighbour smoothness test, and (with `TW3_PATCH=x,y`) a 12 x 8 window of the first tile's control words as base/overlay/top fields. |
+| `array-layout <array path> [slices]` | Compares each texture-array layout's mip 1 with the slice's mip 0 mean colour (`TW3_SCAN=s` finds where a block with that mean sits; `TW3_MIP0=1` takes mip 0 at `s * mip0`): proved arrays are mip-major. |
