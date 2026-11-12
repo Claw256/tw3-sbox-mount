@@ -14,6 +14,7 @@ partial class TerrainTileLoader( BundleEntry file ) : ResourceLoader<Witcher3Mou
 {
 	const float MetresToInches = 39.3700787f;
 	const int FullGrid = 256;
+	const int CollisionLod = 2;
 
 	[GeneratedRegex( @"^(?<dir>.*/)tile_(?<row>\d+)_x_(?<col>\d+)_res(?<res>\d+)\.w2ter$", RegexOptions.IgnoreCase )]
 	private static partial Regex TileName();
@@ -22,6 +23,7 @@ partial class TerrainTileLoader( BundleEntry file ) : ResourceLoader<Witcher3Mou
 
 	protected override object Load()
 	{
+		Witcher3Mount.Trace( "terrain", Path );
 		var path = BundleIndex.NormalizePath( file.Name );
 		var match = TileName().Match( path );
 		if ( !match.Success )
@@ -56,10 +58,11 @@ partial class TerrainTileLoader( BundleEntry file ) : ResourceLoader<Witcher3Mou
 		}
 
 		var macro = ReadColour( path, tile );
-		var control = ReadControl( path, tile, out var controlRes );
-		var groundPath = Host.GroundArrayFor( path );
+		var control = ReadControl( path, tile, out var controlRes, out var usedIds );
+		var (groundPath, normalPath) = Host.GroundArraysFor( path );
+		int Slices( string? arrayPath ) => arrayPath is not null && Host.Textures.ByPath.TryGetValue( arrayPath, out var entry ) ? entry.SliceCount : 0;
 
-		var material = MeshMaterials.CreateTerrain( $"{path}.vmat", macro, control, controlRes, groundPath, groundPath is not null && Host.Textures.ByPath.TryGetValue( groundPath, out var groundEntry ) ? groundEntry.SliceCount : 0, world.TextureParams );
+		var material = MeshMaterials.CreateTerrain( $"{path}.vmat", macro, control, controlRes, groundPath, Slices( groundPath ), normalPath, Slices( normalPath ), world.TextureParams, usedIds );
 
 		var builder = Model.Builder.WithName( Path );
 		BBox? all = null;
@@ -115,6 +118,11 @@ partial class TerrainTileLoader( BundleEntry file ) : ResourceLoader<Witcher3Mou
 			mesh.Bounds = box;
 			all = all is { } existing ? new BBox( Vector3.Min( existing.Mins, box.Mins ), Vector3.Max( existing.Maxs, box.Maxs ) ) : box;
 			builder.AddMesh( mesh, lod );
+
+			// Ground collision from the 64 x 64 grid (LOD 2, 8192 triangles per tile): coarser than the visual mesh, plenty for walking.
+			if ( lod == CollisionLod && !Witcher3Mount.Switch( "nocollision" ) )
+				builder.AddCollisionMesh( vertices.Select( v => v.Position ).ToList(), indices.ToList() );
+
 			if ( lod > 0 )
 				builder.WithLodDistance( lod, lodDistances[lod] * MetresToInches );
 		}
@@ -146,17 +154,58 @@ partial class TerrainTileLoader( BundleEntry file ) : ResourceLoader<Witcher3Mou
 		}
 	}
 
-	/// <summary>The level-0 control map as an RGBA8 texture (R = low byte, G = high byte of each 16-bit word; the shader reads it with Load, no filtering).</summary>
-	Texture ReadControl( string path, W2Terrain tile, out int resolution )
+	/// <summary>Most ground textures one tile material binds (2 * 15 + control + macro = 32 textures; the engine's per-draw slot table has a 64-bit mask, so the old 64 inputs crashed it).</summary>
+	public const int MaxTileGrounds = 15;
+
+	/// <summary>
+	/// The level-0 control map as an RGBA8 texture (R = low byte, G = high byte of each 16-bit word; the shader reads it with Load, no filtering), with its ground ids compacted.
+	/// A word holds base = bits 0-4 and overlay = bits 5-9 (value v selects ground id max( v - 1, 0 ), as the game's shader decodes it, so value 0 counts as id 0); bits 10-15 are kept.
+	/// The ids the tile uses are ranked by texel count (base and overlay combined, ties by lower id); the first <see cref="MaxTileGrounds"/> are kept and numbered 0..K-1 in that order,
+	/// each stored as value k + 1. Every id beyond the budget is replaced by the kept id whose texel count is closest to its own (ties: the more used one).
+	/// <paramref name="usedIds"/> lists the original ground id of each compact index k (length K = min( distinct ids, 15 )).
+	/// </summary>
+	Texture ReadControl( string path, W2Terrain tile, out int resolution, out int[] usedIds )
 	{
 		var level = tile.Levels[0];
 		resolution = level.Resolution;
 		var words = W2Terrain.ReadU16Map( Host.Index.Read( tile.BufferPath( path, level.ControlBuffer ) ), level.Resolution );
+
+		var counts = new long[32];
+		foreach ( int w in words )
+		{
+			counts[Math.Max( (w & 31) - 1, 0 )]++;
+			counts[Math.Max( ((w >> 5) & 31) - 1, 0 )]++;
+		}
+
+		var ranked = Enumerable.Range( 0, 32 ).Where( id => counts[id] > 0 ).OrderByDescending( id => counts[id] ).ThenBy( id => id ).ToArray();
+		var kept = Math.Min( ranked.Length, MaxTileGrounds );
+		usedIds = ranked.Take( kept ).ToArray();
+		var remap = new int[32];
+		for ( var rank = 0; rank < ranked.Length; rank++ )
+		{
+			var id = ranked[rank];
+			if ( rank < kept )
+			{
+				remap[id] = rank;
+				continue;
+			}
+
+			var best = 0;
+			for ( var k = 1; k < kept; k++ )
+				if ( Math.Abs( counts[usedIds[k]] - counts[id] ) < Math.Abs( counts[usedIds[best]] - counts[id] ) )
+					best = k;
+			remap[id] = best;
+		}
+
 		var pixels = new byte[words.Length * 4];
 		for ( var i = 0; i < words.Length; i++ )
 		{
-			pixels[i * 4] = (byte)(words[i] & 0xFF);
-			pixels[i * 4 + 1] = (byte)(words[i] >> 8);
+			int w = words[i];
+			var baseValue = remap[Math.Max( (w & 31) - 1, 0 )] + 1;
+			var overlayValue = remap[Math.Max( ((w >> 5) & 31) - 1, 0 )] + 1;
+			var compact = (w & ~0x3FF) | (overlayValue << 5) | baseValue;
+			pixels[i * 4] = (byte)(compact & 0xFF);
+			pixels[i * 4 + 1] = (byte)(compact >> 8);
 			pixels[i * 4 + 3] = 255;
 		}
 

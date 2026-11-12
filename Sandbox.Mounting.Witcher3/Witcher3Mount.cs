@@ -50,34 +50,41 @@ public class Witcher3Mount : BaseGameMount
 	readonly Dictionary<string, W2WorldTerrain> _terrains = new();
 
 
-	readonly Dictionary<string, string?> _groundArrays = new();
+	readonly Dictionary<string, (string? Diffuse, string? Normal)> _groundArrays = new();
 
 	/// <summary>
-	/// The ground diffuse texture array of the world a tile belongs to: the "diffuse" CTextureArray import of the world's own terrain_material.w2mg (next to the .w2w), as a depot path, or null.
+	/// The ground diffuse and normal texture arrays of the world a tile belongs to: the "diffuse" and "normal" CTextureArray imports of the world's own terrain_material.w2mg
+	/// (next to the .w2w), as depot paths (null when absent).
 	/// </summary>
-	public string? GroundArrayFor( string tilePath )
+	public (string? Diffuse, string? Normal) GroundArraysFor( string tilePath )
 	{
 		_worldFiles ??= Index.Files.Where( f => f.Key.EndsWith( ".w2w", StringComparison.OrdinalIgnoreCase ) ).Select( f => (Directory: f.Key[..(f.Key.LastIndexOf( '/' ) + 1)], Entry: f.Value) ).ToList();
 		var owner = _worldFiles.Where( w => tilePath.StartsWith( w.Directory, StringComparison.OrdinalIgnoreCase ) ).OrderByDescending( w => w.Directory.Length ).FirstOrDefault();
 		if ( owner.Entry is null )
-			return null;
+			return (null, null);
 
 		if ( _groundArrays.TryGetValue( owner.Directory, out var known ) )
 			return known;
 
-		string? found = null;
+		string? diffuse = null, normal = null;
 		if ( Index.TryGet( owner.Directory + "terrain_material.w2mg", out var graph ) )
 		{
 			var file = Tw3.CR2W.Cr2wFile.Parse( graph.Bundle.Read( graph ) );
 			foreach ( var chunk in file.Chunks.Where( c => c.TypeName == "CMaterialParameterTextureArray" ) )
 			{
 				var tree = Tw3.CR2W.Cr2wReader.ReadChunk( file, chunk, out _ );
-				if ( tree.Get( "parameterName" ) is Tw3.CR2W.Cr2wScalar { Text: "diffuse" } && tree.Get( "texture" ) is Tw3.CR2W.Cr2wScalar { Integer: < 0 and var handle } && -handle <= file.Imports.Count )
-					found = BundleIndex.NormalizePath( file.Imports[(int)(-handle - 1)].Path );
+				if ( tree.Get( "parameterName" ) is Tw3.CR2W.Cr2wScalar { Text: "diffuse" or "normal" } && tree.Get( "texture" ) is Tw3.CR2W.Cr2wScalar { Integer: < 0 and var handle } && -handle <= file.Imports.Count )
+				{
+					var path = BundleIndex.NormalizePath( file.Imports[(int)(-handle - 1)].Path );
+					if ( tree.Get( "parameterName" ) is Tw3.CR2W.Cr2wScalar { Text: "diffuse" } )
+						diffuse = path;
+					else
+						normal = path;
+				}
 			}
 		}
 
-		return _groundArrays[owner.Directory] = found;
+		return _groundArrays[owner.Directory] = (diffuse, normal);
 	}
 	/// <summary>The terrain parameters of the world a tile belongs to: the .w2w in the nearest enclosing folder of the tile (levels/prolog_village/prolog_village.w2w for levels/prolog_village/terrain_tiles/...). Parsed on first use.</summary>
 	public W2WorldTerrain? TerrainFor( string tilePath )
@@ -117,8 +124,14 @@ public class Witcher3Mount : BaseGameMount
 
 		_textures = TextureCache.Open( Path.Combine( Content0Dir, "texture.cache" ) );
 
+		// Debug switch: %TEMP%\tw3_groups.txt may list the groups to register (tex,snd,mesh,anim,ter,xml), models to show in player-facing lists
+		// ("show:<path prefix>", or "meshall") and "trace" to log every resource load. Without the file everything registers and no model is listed.
+		var groups = ReadGroups();
+		if ( groups is not null )
+			Log.Info( $"Debug switch %TEMP%\\tw3_groups.txt: {string.Join( ",", groups )}" );
+
 		int flat = 0, cubes = 0, arrays = 0, skipped = 0;
-		for ( var i = 0; i < _textures.Entries.Count; i++ )
+		for ( var i = 0; i < _textures.Entries.Count && Has( groups, "tex" ); i++ )
 		{
 			var entry = _textures.Entries[i];
 			var kind = TextureLayout.Classify( entry );
@@ -143,7 +156,7 @@ public class Witcher3Mount : BaseGameMount
 		var inline = 0;
 		foreach ( var (path, file) in _index.Files )
 		{
-			if ( !path.EndsWith( ".xbm", StringComparison.OrdinalIgnoreCase ) || cached.Contains( path ) )
+			if ( !Has( groups, "tex" ) || !path.EndsWith( ".xbm", StringComparison.OrdinalIgnoreCase ) || cached.Contains( path ) )
 				continue;
 
 			context.Add( ResourceType.Texture, path, new InlineXbmLoader( file ) );
@@ -152,29 +165,34 @@ public class Witcher3Mount : BaseGameMount
 
 		Log.Info( $"Registered textures: {flat} 2D, {cubes} cube, {arrays} array from texture.cache ({skipped} unsupported), {inline} inline .xbm" );
 
-		RegisterSounds( context );
+		if ( Has( groups, "snd" ) )
+			RegisterSounds( context );
 
 		// Static meshes: one lazy Model loader per .w2mesh (skinned and position-only meshes register too and fail when loaded).
 		var meshes = 0;
+		var spawnable = 0;
 		foreach ( var (path, file) in _index.Files )
 		{
-			if ( !path.EndsWith( ".w2mesh", StringComparison.OrdinalIgnoreCase ) )
+			if ( !Has( groups, "mesh" ) || !path.EndsWith( ".w2mesh", StringComparison.OrdinalIgnoreCase ) )
 				continue;
 
-			context.Add( ResourceType.Model, path, new MeshLoader( file ) );
+			var listed = IsSpawnable( path );
+			context.Add( ResourceType.Model, path, new MeshLoader( file ) { Flags = listed ? 0 : ResourceFlags.DeveloperOnly } );
 			meshes++;
+			if ( listed )
+				spawnable++;
 		}
 
-		Log.Info( $"Registered {meshes} .w2mesh models" );
+		Log.Info( $"Registered {meshes} .w2mesh models ({spawnable} listed in game, the rest are developer-only; they load by path)" );
 
 		// Animation sets: a skeleton plus animations, no geometry (for skinned parts to bone-merge onto).
 		var anims = 0;
 		foreach ( var (path, file) in _index.Files )
 		{
-			if ( !path.EndsWith( ".w2anims", StringComparison.OrdinalIgnoreCase ) )
+			if ( !Has( groups, "anim" ) || !path.EndsWith( ".w2anims", StringComparison.OrdinalIgnoreCase ) )
 				continue;
 
-			context.Add( ResourceType.Model, path, new AnimLoader( file ) );
+			context.Add( ResourceType.Model, path, new AnimLoader( file ) { Flags = ResourceFlags.DeveloperOnly } );
 			anims++;
 		}
 
@@ -184,25 +202,157 @@ public class Witcher3Mount : BaseGameMount
 		var tiles = 0;
 		foreach ( var (path, file) in _index.Files )
 		{
-			if ( !path.EndsWith( ".w2ter", StringComparison.OrdinalIgnoreCase ) )
+			if ( !Has( groups, "ter" ) || !path.EndsWith( ".w2ter", StringComparison.OrdinalIgnoreCase ) )
 				continue;
 
-			context.Add( ResourceType.Model, path, new TerrainTileLoader( file ) );
+			context.Add( ResourceType.Model, path, new TerrainTileLoader( file ) { Flags = ResourceFlags.DeveloperOnly } );
 			tiles++;
 		}
 
 		Log.Info( $"Registered {tiles} .w2ter terrain tiles" );
 
+		// World object placement: lazy prefabs per terrain tile (docs\PLACEMENT.md); the "noplace" debug switch leaves them out.
+		if ( !Switch( "noplace" ) )
+			WorldPlacement.Register( context, _index );
+
+		// Character prefabs per entity template (docs\CHARACTERS.md); the "nochars" debug switch leaves them out.
+		if ( !Switch( "nochars" ) )
+			CharacterService.Register( context, _index );
+
 		// Phase 1 test registration: the 220 files in xml.bundle, as plain text.
 		var xml = _index.Bundles.FirstOrDefault( b => Path.GetFileName( b.Path ).Equals( "xml.bundle", StringComparison.OrdinalIgnoreCase ) );
-		if ( xml is not null )
+		if ( xml is not null && Has( groups, "xml" ) )
 		{
 			foreach ( var entry in xml.Entries )
 				context.Add( ResourceType.Text, BundleIndex.NormalizePath( entry.Name ), new BundleTextLoader( entry ) );
 		}
 
+		// Gameplay data as lazily generated json text: mount://witcher3/data/... (docs\GAMEDATA.md).
+		if ( Has( groups, "data" ) )
+			GameData.Register( context, _index, Content0Dir );
+
+		// Environment (sun / sky / fog by time of day) per world: mount://witcher3/data/env/<world>.json (docs\ENVIRONMENT.md).
+		EnvData.Register( context, _index );
+
+		// NPC spawn candidates per world: mount://witcher3/data/npcs/<world>.json, decoded on first load (docs\NPCS.md).
+		if ( Has( groups, "data" ) )
+			NpcData.Register( context, _index );
+
+		// Clip data per animation set: mount://witcher3/clips/<set>.clips, binary (docs\CLIPDATA.md).
+		if ( Has( groups, "anim" ) )
+			ClipDataLoader.Register( context, _index );
+
 		IsMounted = true;
 		return Task.CompletedTask;
+	}
+
+	static HashSet<string>? ReadGroups()
+	{
+		try
+		{
+			var file = Path.Combine( Path.GetTempPath(), "tw3_groups.txt" );
+			if ( !File.Exists( file ) )
+				return null;
+
+			var set = new HashSet<string>( File.ReadAllText( file ).Split( new[] { ',', ' ', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries ), StringComparer.OrdinalIgnoreCase );
+			_switches = set;
+			_trace = set.Contains( "trace" );
+
+			// "show:" and "trace" entries alone must not switch every group off.
+			return set.Overlaps( new[] { "tex", "snd", "mesh", "anim", "ter", "xml" } ) ? set : null;
+		}
+		catch ( Exception )
+		{
+			return null;
+		}
+	}
+
+	static bool Has( HashSet<string>? groups, string name ) => groups is null || groups.Contains( name );
+
+	static bool _trace;
+
+	/// <summary>A debug switch from %TEMP%	w3_groups.txt (crash bisect: "stockshader", "onelod", "notex").</summary>
+	internal static bool Switch( string name ) => _switches?.Contains( name ) == true;
+
+	static readonly Sandbox.Diagnostics.Logger StaticLog = new( "witcher3" );
+
+	static int? _streamLimit;
+
+	/// <summary>
+	/// The engine's texture streaming limit (r_texture_stream_max_resolution) for the player's Texture Quality: Low 1024, Medium 2048, High 4096, Ultra 4096 (unlimited in the engine, but
+	/// no texture here is bigger). Game code cannot read that engine variable, so the setting comes from sbox\config\video.json (value "texture.quality": 0 Low, 1 Medium, 2 High, 3 Ultra).
+	/// Falls back to 2048, the largest size measured safe, when the file cannot be read.
+	/// </summary>
+	internal static int StreamLimit => _streamLimit ??= ReadStreamLimit();
+
+	static int ReadStreamLimit()
+	{
+		var candidates = new List<string>();
+		try
+		{
+			// The mount sits in sbox\mount\witcher3\; the engine's working folder is the sbox root.
+			var assembly = typeof( Witcher3Mount ).Assembly.Location;
+			if ( !string.IsNullOrEmpty( assembly ) )
+				candidates.Add( System.IO.Path.GetFullPath( System.IO.Path.Combine( System.IO.Path.GetDirectoryName( assembly )!, "..", "..", "config", "video.json" ) ) );
+		}
+		catch ( Exception ) { }
+
+		candidates.Add( System.IO.Path.Combine( Environment.CurrentDirectory, "config", "video.json" ) );
+		candidates.Add( System.IO.Path.GetFullPath( System.IO.Path.Combine( AppContext.BaseDirectory, "..", "..", "config", "video.json" ) ) );
+
+		foreach ( var file in candidates )
+		{
+			try
+			{
+				if ( !File.Exists( file ) )
+					continue;
+
+				using var json = System.Text.Json.JsonDocument.Parse( File.ReadAllText( file ) );
+				if ( json.RootElement.TryGetProperty( "texture.quality", out var setting ) && setting.TryGetProperty( "Value", out var value ) && int.TryParse( value.GetString(), out var quality ) )
+				{
+					var limit = quality switch { <= 0 => 1024, 1 => 2048, _ => 4096 };
+					StaticLog.Info( $"Texture Quality {quality} ({file}): textures are capped at {limit} px" );
+					return limit;
+				}
+			}
+			catch ( Exception ex )
+			{
+				StaticLog.Warning( $"Could not read {file}: {ex.Message}" );
+			}
+		}
+
+		StaticLog.Info( "Texture Quality unknown: textures are capped at 2048 px" );
+		return 2048;
+	}
+
+	/// <summary>The N of a "name=N" debug switch, or null.</summary>
+	internal static int? SwitchValue( string name ) => _switches?.Select( s => s.Split( '=' ) ).Where( p => p.Length == 2 && p[0].Equals( name, StringComparison.OrdinalIgnoreCase ) && int.TryParse( p[1], out _ ) ).Select( p => (int?)int.Parse( p[1] ) ).FirstOrDefault();
+	static HashSet<string>? _switches;
+
+	/// <summary>Debug ("trace" in the switch file): appends every resource load to %TEMP%\tw3_loads.txt before it starts, so the last line survives a GPU crash.</summary>
+	internal static void Trace( string kind, string path )
+	{
+		if ( !_trace )
+			return;
+
+		try { File.AppendAllText( System.IO.Path.Combine( System.IO.Path.GetTempPath(), "tw3_loads.txt" ), $"{DateTime.Now:HH:mm:ss.fff} {kind} {path}{Environment.NewLine}" ); }
+		catch ( Exception ) { }
+	}
+
+	/// <summary>
+	/// Models a player-facing list (the Sandbox spawn menu, the Mounts tab) may show: none by default. Opening that menu with the mount's models listed
+	/// hung the GPU (VK_ERROR_DEVICE_LOST, an invalid write at address 0; once a BSOD, bugcheck 0x139) on the first model it drew, while the same models
+	/// spawn fine from the probes. Every model stays loadable by path, but is developer-only until the cause is found (see docs\TESTING.md).
+	/// Categories are switched on for testing with "show:&lt;path prefix&gt;" entries in the debug switch file.
+	/// </summary>
+	static bool IsSpawnable( string path )
+	{
+		// Helper volumes (invisible boxes in the game: single chunk on the engine's volume material) are named "..._volume", "volume", "weather_volume/...". "..._no_volume" meshes are real models.
+		var name = path[(path.LastIndexOf( '/' ) + 1)..];
+		if ( path.Contains( "weather_volume/", StringComparison.OrdinalIgnoreCase ) || ( name.Contains( "volume", StringComparison.OrdinalIgnoreCase ) && !name.Contains( "no_vol", StringComparison.OrdinalIgnoreCase ) ) )
+			return false;
+
+		return _switches is { } groups && ( groups.Contains( "meshall" ) || groups.Any( g => g.StartsWith( "show:", StringComparison.OrdinalIgnoreCase ) && path.StartsWith( g[5..], StringComparison.OrdinalIgnoreCase ) ) );
 	}
 
 	/// <summary>
@@ -283,6 +433,7 @@ class WemLoader( SoundCacheEntry entry, int offset, int size ) : ResourceLoader<
 {
 	protected override object Load()
 	{
+		Witcher3Mount.Trace( "snd", Path );
 		var wem = Host.Sounds.Read( entry, offset, size );
 
 		if ( WwiseVorbis.IsWwiseVorbis( wem ) )
@@ -330,6 +481,7 @@ class InlineXbmLoader( BundleEntry file ) : ResourceLoader<Witcher3Mount>
 {
 	protected override object Load()
 	{
+		Witcher3Mount.Trace( "xbm", Path );
 		var xbm = Xbm.Parse( file.Bundle.Read( file ) );
 		if ( !xbm.TryToTextureEntry( file.Name, out var entry, out var reason ) )
 			throw new NotSupportedException( $"{file.Name}: {reason}" );
@@ -364,13 +516,65 @@ class CachedTextureLoader( TextureCacheEntry entry, TextureKind kind ) : Resourc
 		_ => ImageFormat.RGBA8888, // RGBA8 (0x00, 0xFD)
 	};
 
-	protected override object Load() => Build( entry, kind, Host.Textures.ReadPixels( entry ) );
+	protected override object Load()
+	{
+		Witcher3Mount.Trace( "tex", Path );
+		return Build( entry, kind, Host.Textures.ReadPixels( entry ) );
+	}
+
+	/// <summary>
+	/// Largest width or height of a 2D texture the mount uploads: the engine's own texture streaming limit for the player's Texture Quality
+	/// (r_texture_stream_max_resolution: Low 1024, Medium 2048, High 4096, Ultra unlimited). Measured in the Sandbox gamemode's spawn menu with Texture Quality on Medium:
+	/// textures capped at 256, 1024 and 2048 draw fine, 4096 x 4096 BC1 and BC3 ones with any mip chain (2 or 12 levels) hang the GPU (VK_ERROR_DEVICE_LOST, invalid write
+	/// at address 0; once a BSOD), and a 4096 texture with a single level works. That fits the streamer dropping mips above its limit from data it did not expect, but it is
+	/// an inference. Not measured on the other quality settings. The "maxtex=N" debug switch overrides this.
+	/// </summary>
+	public static int MaxTextureSize => Witcher3Mount.SwitchValue( "maxtex" ) ?? Witcher3Mount.StreamLimit;
+
+	/// <summary>Drops the top mips of a 2D texture's cache-layout data (mip 0 first) until it is at most <paramref name="max"/> pixels wide and high.</summary>
+	public static (TextureCacheEntry Entry, byte[] Pixels) CapSize( TextureCacheEntry entry, byte[] pixels, int max )
+	{
+		var skip = 0;
+		var at = 0;
+		int w = entry.Width, h = entry.Height;
+		while ( ( w > max || h > max ) && skip < entry.MipCount - 1 )
+		{
+			at += TextureLayout.MipSize( entry.FormatByte, w, h );
+			w = Math.Max( 1, w / 2 );
+			h = Math.Max( 1, h / 2 );
+			skip++;
+		}
+
+		return skip == 0 ? (entry, pixels) : (entry with { Width = (ushort)w, Height = (ushort)h, MipCount = (ushort)(entry.MipCount - skip) }, pixels[at..]);
+	}
+
+	/// <summary>Debug (crash bisect): keeps only the first <paramref name="max"/> mips of a 2D texture (the largest ones; cache data is mip 0 first). Null leaves it alone.</summary>
+	public static (TextureCacheEntry Entry, byte[] Pixels) LimitMips( TextureCacheEntry entry, byte[] pixels, int? max )
+	{
+		if ( max is not { } keep || keep >= entry.MipCount || keep < 1 )
+			return (entry, pixels);
+
+		var size = 0;
+		int w = entry.Width, h = entry.Height;
+		for ( var i = 0; i < keep; i++ )
+		{
+			size += TextureLayout.MipSize( entry.FormatByte, w, h );
+			w = Math.Max( 1, w / 2 );
+			h = Math.Max( 1, h / 2 );
+		}
+
+		return (entry with { MipCount = (ushort)keep }, pixels[..size]);
+	}
 
 	/// <summary>Builds the engine texture from cache-layout pixel data.</summary>
 	public static Texture Build( TextureCacheEntry entry, TextureKind kind, byte[] pixels )
 	{
 		if ( kind == TextureKind.Texture2D )
+		{
+			(entry, pixels) = CapSize( entry, pixels, MaxTextureSize );
+			(entry, pixels) = LimitMips( entry, pixels, Witcher3Mount.SwitchValue( "maxmips" ) );
 			return TextureLoader.FromDds( Dds.Build( entry, pixels ) );
+		}
 
 		var width = entry.Width;
 		var height = entry.Height;
@@ -411,11 +615,13 @@ class ArraySliceLoader( TextureCacheEntry entry, int slice ) : ResourceLoader<Wi
 {
 	protected override object Load()
 	{
+		Witcher3Mount.Trace( "slice", Path );
 		var chain = TextureLayout.ChainSize( entry );
 		var all = Host.ArrayPixels( entry );
 		if ( all.Length != chain * entry.SliceCount )
 			throw new InvalidDataException( $"{entry.Name}: {all.Length} bytes isn't {entry.SliceCount} x {chain}" );
 
-		return TextureLoader.FromDds( Dds.Build( entry with { SliceCount = 1 }, TextureLayout.ArraySlice( entry, all, slice ) ) );
+		var (sliceEntry, pixels) = CachedTextureLoader.CapSize( entry with { SliceCount = 1 }, TextureLayout.ArraySlice( entry, all, slice ), CachedTextureLoader.MaxTextureSize );
+		return TextureLoader.FromDds( Dds.Build( sliceEntry, pixels ) );
 	}
 }

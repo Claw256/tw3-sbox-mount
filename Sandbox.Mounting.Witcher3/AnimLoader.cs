@@ -16,6 +16,7 @@ class AnimLoader( BundleEntry file ) : ResourceLoader<Witcher3Mount>
 
 	protected override object Load()
 	{
+		Witcher3Mount.Trace( "anims", Path );
 		var set = W2Anims.Parse( file.Bundle.Read( file ) );
 		var path = BundleIndex.NormalizePath( file.Name );
 		byte[] Buffer( int n ) => Host.Index.Read( $"{path}.{n}.buffer" );
@@ -53,7 +54,8 @@ class AnimLoader( BundleEntry file ) : ResourceLoader<Witcher3Mount>
 		}
 
 		// A model without any mesh may not get a scene object that evaluates animation, so it carries one degenerate triangle.
-		var dummy = new Mesh( Material.Create( Path + "_dummy", "shaders/complex.shader" ) );
+		// The material is named like MeshLoader's (model path without .vmdl, then _dummy.vmat), so its resource name has a valid extension.
+		var dummy = new Mesh( Material.Create( $"{(Path.EndsWith( ".vmdl" ) ? Path[..^5] : Path)}_dummy.vmat", "shaders/complex.shader" ) );
 		var triangle = new[] { new Vertex( Vector3.Zero, Vector3.Up, Vector3.Forward, Vector4.Zero ), new Vertex( Vector3.Zero, Vector3.Up, Vector3.Forward, Vector4.Zero ), new Vertex( Vector3.Zero, Vector3.Up, Vector3.Forward, Vector4.Zero ) };
 		dummy.CreateVertexBuffer( 3, triangle.AsSpan() );
 		dummy.CreateIndexBuffer( 3, new[] { 0, 1, 2 }.AsSpan() );
