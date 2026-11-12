@@ -1,0 +1,35 @@
+stage	cb	rows	components	graphsReading(of150)	class	meaning	verdict	recommendedInput	evidence
+ps	cb0	0	x	97	per-frame	time in seconds (scroll/pan/sin phase multipliers 0.05..0.4)	MAPPED-OK	g_flTime (built-in)	usage-run
+ps	cb0	0	y,w	7	per-frame	second clock: moonmat phase = y*0.0339+w (2pi cycle); other graphs scroll *0.1..0.4	UNKNOWN	treat y like x (g_flTime), w=0; low impact (7 graphs)	usage-run + assumed
+ps	cb0	1	z,w	83	per-frame	1/viewport size: multiplied by SV_Position.xy to get screen UV	MAPPED-OK	g_vInvViewportSize	usage-run (287/296 uses are *SV_Position)
+ps	cb0	2	z,w	3	per-frame	unknown screen/depth related pair (fsub/fmul with products)	UNKNOWN	0	usage-run, meaning not determined
+ps	cb0	7	y	6	per-frame	unknown scalar (fx/water graphs)	UNKNOWN	0	usage-run, meaning not determined
+ps	cb0	9	x,y,z	16	per-frame	main directional light direction (dot with world normal then sat; points toward the light, sign assumed)	NEEDS-MAPPING	input g_vTw3_LightDir (world RED frame, default (0,0,1)) or the s&box sun direction converted with Tw3ToRed	usage-run + assumed sign
+ps	cb0	9	w	16	per-frame	day/night blend: lerp(night,day,w) in sky/fx graphs; 1=day	MAPPED-OK	g_flDayNight default 1	usage-run (lerp(night.x,day.x,w) pattern)
+ps	cb0	10	x,y,z	3	per-frame	second direction vector (sun/aard/bomb graphs: normalised and dotted with lightDiffuseFactor); probably sun or moon direction	UNKNOWN	same as cb0[9].xyz	usage-run, meaning not determined
+ps	cb1	36	x,y,z	89	per-frame	camera world position (RED metres): camera minus world-position interpolant gives the view vector	MAPPED-OK	Tw3ToRed( g_vCameraPositionWs ) * 0.0254	usage-run
+ps	cb1	37-39	x,y,z	1	per-frame	3x3 matrix (water_splash) probably view or camera axes	UNKNOWN	identity	usage-run, 1 graph
+ps	cb2	0	x	61	per-draw	FX parameter vec4 slot 0.x: pbr_std = wetness amount (0=dry); FX graphs = fade/dissolve amount ((1-x) multiplies alpha, ghost_over)	MAPPED-OK (default 0)	g_vFxParams.x = 0	usage-run (pbr_std wet formula, ghost_over alpha)
+ps	cb2	0	y,z,w	22/9/9	per-draw	pbr_std only: y = wet ramp range (divisor), z = wet threshold, w = wet gloss target. FX graphs: other meaning per family	NEEDS-MAPPING (default)	g_vFxParams default (0,1,0,0): y must be nonzero (division by y, 0/0 gives NaN)	usage-run
+ps	cb2	2	x,y,z,w	119	per-object	FxTint colour (xyz multiplies colour/emission, w multiplies final alpha, sat)	MAPPED-OK	g_vFxTint default 1,1,1,1	usage-run (223 colour uses fmul, 413 alpha uses)
+ps	cb2	7-9	x,y,z,w	17	per-object	colour-shift matrix A: 3 rows (3x3 + w) applied to the diffuse of the tint-mask channels; xyz order is reversed (BGR) in the shader; blended with set B through a phi (branch)	NEEDS-MAPPING (default identity, plausible)	g_vTw3_cb2_7..9 default identity rows; real values per object = entity colour shift (assumed writer)	usage-run for structure; writer assumed
+ps	cb2	11-13	x,y,z,w	17	per-object	colour-shift matrix B (second palette, same shape as A, interpolated/selected with A)	NEEDS-MAPPING (default identity)	as above	usage-run for structure; writer assumed
+ps	cb2	16-17	x,y,z,w	7	per-draw	fx params slot 16/17 (transparent_lit/pbr_voal: abs/triangle-wave pattern; splash: subuv frame)	UNKNOWN	0	usage-run
+ps	cb4	all	all	126	per-material	material parameters (named by the metadata table)	MAPPED-OK	g_fl_<name> / g_v_<name>	usage-run (1757 comps, 0 unnamed)
+ps	cb12	0-3	x,y,z	21	per-frame	camera position (rows 0.xyz) and camera view axes (rows 1..3 .z = forward: view depth = dot)	NEEDS-MAPPING (depth only)	flViewZ / cb1[36]; rows 0..3 not needed unless fog is emulated	usage-run, forward-axis meaning inferred
+ps	cb12	21-22	x,y,w?	85	per-frame	depth linearisation: z_view = 1/((d*cb12[22].x+cb12[22].y)*cb12[21].x+cb12[21].y) for t15 depth reads (soft particles)	MAPPED-OK (replaced by flSceneZ in the generator)	Depth::GetLinear	usage-run
+ps	cb12	36-48	xyzw	8	per-frame	fog parameter block evaluated per pixel (same rows as the vertex fog)	UNKNOWN	fog off	usage-run
+ps	cb12	66-74,100-111,184-193,219-288,dynamic	all	10-21	per-frame	forward lighting block: light list, ambient, shadow, light counts; dynamic arrays (row index from loop)	UNKNOWN (P1/P4)	let s&box light the surface (current approach)	usage-run: only pbr_voal, transparent_*, spiderweb, ice, quen, ...
+ps	cb13	0-67,dynamic	all	19	per-frame	forward lighting arrays/shadow data (8 graphs use a dynamic row index)	UNKNOWN (P1/P4)	let s&box light the surface	usage-run
+ps	in	SV_IsFrontFace	x	27	input	back-face flag: pbr_std family mirrors the sampled normal about the vertex normal on back faces	NEEDS-MAPPING	i.face when S_RENDER_BACKFACES else 1	usage-run (27 graphs)
+vs	cb0	0	x	46	per-frame	time (vertex animation, wind phase)	MAPPED-OK	g_flTime	usage-run
+vs	cb1	0-3,8-10,45-48	all	150	per-frame	view-projection rows contracted with the world matrix (cb1[0..3] in 56 graphs, the 45..48 variant in 94), cb1[8..9] 9 graphs, cb1[10] = view-depth row	MAPPED-OK (clip position is the engine's job; view depth = flViewZ)	not needed	usage-run
+vs	cb1	36	x,y,z	96	per-frame	camera world position (subtracted from the object translation: camera-relative positions)	MAPPED-OK	g_vCameraPositionWs	usage-run
+vs	cb1	45-48,49-53	all	94/24	per-frame	current and previous clip matrices (velocity buffer)	MAPPED-OK (unused)	none	usage-run
+vs	cb2	0-2	x,y,z,w	150	per-object	world matrix rows (3x4: row k = (Rk.xyz, translation k))	MAPPED-OK	s&box world position	usage-run (all 150 graphs)
+vs	cb2	4-6	x,y,z,w	27	per-object	previous-frame world matrix rows (velocity)	MAPPED-OK (unused)	none	usage-run
+vs	cb2	8-9	x,y,z	150	per-object	position dequantisation scale (8) and bias (9): pos = POSITION * scale + bias	MAPPED-OK	handled by the mount's vertex decode	usage-run
+vs	cb3	0	x,y,z,w	4	per-object	extra per-object vertex constants (4 graphs)	UNKNOWN	0	usage-run
+vs	cb4	rows	x..w	39	per-material	vertex material parameters (wind, displacement, noise; names from the metadata table)	NEEDS-MAPPING (P3)	g_fl_/g_v_ inputs in the vertex stage	usage-run
+vs	cb12	0,22,36-48,100-111,184-193	xyzw	115	per-frame	vertex fog: camera position (0.xyz), sun direction (38.xyz) selects between sun-side colour (39) and opposite colour (41) around base (40) with |dot|^2 weighting, density (42,43,48), height offset (42.y); result in TEXCOORD1.xyz (colour) and .w (amount)	NEEDS-MAPPING (fog)	fog off: leave the interpolants at 0 (PS: colour = c + (fog.xyz - c) * fog.w, fog.w = 0 is a no-op)	usage-run
+vs	cb12/cb13	dynamic	xyzw	26	per-frame	light/point-light accumulation in the vertex shader (dynamic row, 3 iterations seen)	UNKNOWN (P1/P4)	0	usage-run
