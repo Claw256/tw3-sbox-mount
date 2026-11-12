@@ -59,7 +59,7 @@ static class Cr2wDebug
 	public static int Dump( string path )
 	{
 		using var index = BundleIndex.Open( Bundles );
-		var data = index.Read( path );
+		var data = System.IO.File.Exists( path ) ? System.IO.File.ReadAllBytes( path ) : index.Read( path );
 		var f = Cr2wFile.Parse( data );
 		Console.WriteLine( $"{path}: {data.Length} bytes, version {f.Version}, {f.Names.Count} names, {f.Chunks.Count} chunks" );
 		for ( var i = 0; i < f.Imports.Count; i++ ) Console.WriteLine( $"  import {i + 1}: {f.Imports[i].ClassName} {f.Imports[i].Path} flags={f.Imports[i].Flags}" );

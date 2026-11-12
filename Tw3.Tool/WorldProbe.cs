@@ -173,7 +173,7 @@ static class WorldProbe
 	}
 
 	/// <summary>Path hash (FNV-1a 64 of the lower-case backslash path) to bundle path.</summary>
-	static Dictionary<ulong, string> PathHashes( BundleIndex index )
+	internal static Dictionary<ulong, string> PathHashes( BundleIndex index )
 	{
 		var map = new Dictionary<ulong, string>( index.Files.Count );
 		foreach ( var path in index.Files.Keys )
@@ -581,7 +581,6 @@ static class WorldProbe
 
 				var childChunks = e.Components.Count( c => !c.Embedded );
 				Bump( entityTrailer, e.TrailerMatches ? "trailer matches children" : (childChunks == 0 ? "no children, trailer unparsed" : "HAS children, trailer unparsed: " + e.TypeName) );
-				if ( false ) { trailerMismatch++; if ( outExamples.Count < 30 ) outExamples.Add( $"trailer {e.TrailerComponentIds.Count} ids vs {childChunks} children: {e.TypeName} chunk {e.ChunkIndex} in {path}" ); }
 				foreach ( var c in e.Components )
 				{
 					comps++;

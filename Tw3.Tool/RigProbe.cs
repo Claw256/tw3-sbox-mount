@@ -16,7 +16,7 @@ static class RigProbe
 		void Problem( string key, string path ) { problems[key] = problems.GetValueOrDefault( key ) + 1; examples.TryAdd( key, path ); }
 
 		int files = 0, bones = 0;
-		float worstQuat = 0, worstScale = 0, worstW = 0;
+		float worstQuat = 0, worstScale = 0;
 		var maxBones = 0;
 		foreach ( var (path, entry) in index.Files.Where( f => f.Key.EndsWith( ".w2rig", StringComparison.OrdinalIgnoreCase ) ) )
 		{

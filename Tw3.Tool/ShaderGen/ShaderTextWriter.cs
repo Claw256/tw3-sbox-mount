@@ -1,0 +1,248 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.Numerics;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using Tw3.Archive;
+using Tw3.CR2W;
+
+// ShaderTextWriter: the .shader skeleton (properties, features, pixel stage per GBuffer/forward permutation) around the emitted expressions.
+internal sealed class GraphFlags { public bool TwoSided, Masked; }
+
+internal static class ShaderTextWriter
+{
+	internal static readonly Dictionary<string, GraphFlags> genFlagCache = new();
+
+	internal static BundleIndex? genIndex;
+
+	internal static GraphFlags GenGraphFlags( string graph )
+	{
+		if ( genFlagCache.TryGetValue( graph, out var f ) ) return f;
+		f = new GraphFlags();
+		try
+		{
+			if ( genIndex is not null )
+			{
+				var file = Tw3.CR2W.Cr2wFile.Parse( genIndex.Read( graph.Replace( '\\', '/' ) ) );
+				var chunk = file.Chunks.FirstOrDefault( c => c.TypeName == "CMaterialGraph" );
+				if ( chunk is not null )
+				{
+					var tree = Tw3.CR2W.Cr2wReader.ReadChunk( file, chunk, out _ );
+					f.TwoSided = tree.Get( "isTwoSided" ) is Tw3.CR2W.Cr2wScalar { Integer: not 0 };
+					f.Masked = tree.Get( "isMasked" ) is Tw3.CR2W.Cr2wScalar { Integer: not 0 };
+				}
+			}
+		}
+		catch { }
+		return genFlagCache[graph] = f;
+	}
+
+	internal static void GenEmit( ShaderModel m, GenResult res, string outDir )
+	{
+		uint fam = m.Tag & 0xF;
+		var tg = m.Targets.Where( t => t.Name.StartsWith( "SV_Target" ) ).ToList();
+		var t0 = tg.FirstOrDefault( t => t.Name == "SV_Target0" );
+		var t1 = tg.FirstOrDefault( t => t.Name == "SV_Target1" );
+		if ( t0 is null ) { res.Status = "failed"; res.Error = "pixel shader writes no SV_Target0 (depth / shadow permutation)"; return; }
+		bool gbuf = fam == 5 && t1 is not null && tg.Count >= 3 && t0.W[0] is not null && t1.W[0] is not null && t1.W[3] is not null;
+		bool additive = m.Mode == "RBM_Addtive";
+		bool blend = m.Mode == "RBM_AlphaBlend" || additive;
+		if ( !gbuf && fam != 1 ) { res.Status = "failed"; res.Error = $"tag 0x{m.Tag:X}: neither a GBuffer (low nibble 5, three targets) nor a forward (low nibble 1) permutation"; return; }
+		if ( !gbuf && ( t0.W[0] is null || t0.W[1] is null || t0.W[2] is null || t0.W[3] is null ) ) { res.Status = "failed"; res.Error = "forward target 0 does not write all four components"; return; }
+
+		var em = new HlslEmitter( m );
+		var features = new List<string>();
+		var sb = new StringBuilder();   // MainPs assignments
+		bool colourFallback = false;
+
+		// discards that depend on the LOD dither, clip sphere or other non-material data are dropped (docs section 7); the rest is the alpha test
+		var keptIdx = GenFilterDiscards( m );
+		var keptDiscards = keptIdx.Select( i => m.Discards[i] ).ToList();
+		if ( m.Discards.Count - keptDiscards.Count > 0 ) res.Notes.Add( $"{m.Discards.Count - keptDiscards.Count} discard(s) dropped (LOD dither / clip sphere / unmapped inputs)" );
+		var maskIdx = m.Mask is null ? new List<int>() : GenFilterDiscards( m.Mask );
+		var maskKept = maskIdx.Select( i => m.Mask!.Discards[i] ).ToList();
+		if ( m.Mask is not null )
+		{
+			if ( m.Mask.Discards.Count - maskKept.Count > 0 ) res.Notes.Add( $"masked pass (0x4023): {m.Mask.Discards.Count - maskKept.Count} discard(s) dropped (LOD dither / clip sphere / unmapped inputs)" );
+			res.Notes.Add( maskKept.Count > 0
+				? $"masked pass (0x4023): {maskKept.Count} material alpha-test discard(s) folded behind F_ALPHA_TEST"
+				: "masked pass (0x4023): no material alpha-test discard (LOD dither / clip sphere only): no fold" );
+		}
+
+		var roots = new List<ExprNode>();
+		List<ExprNode> rgb = new(), strict = new();
+		if ( gbuf )
+		{
+			for ( int k = 0; k < 3; k++ ) { roots.Add( t0.W[k]! ); strict.Add( t0.W[k]! ); }
+			for ( int k = 0; k < 3; k++ ) roots.Add( t1!.W[k]! );
+			roots.Add( t1!.W[3]! ); strict.Add( t1.W[3]! );
+		}
+		else
+		{
+			rgb = new List<ExprNode> { t0.W[0]!, t0.W[1]!, t0.W[2]! };
+			colourFallback = !additive && HlslEmitter.HasOpaque( rgb );
+			if ( !colourFallback ) { roots.AddRange( rgb ); strict.AddRange( rgb ); }
+			roots.Add( t0.W[3]! ); strict.Add( t0.W[3]! );
+		}
+		roots.AddRange( keptDiscards ); strict.AddRange( keptDiscards );
+		em.Strict = Walk( strict ).ToHashSet();
+		em.Plan( roots );
+
+		// the masked pass (0x4023) discards are traced against its own pixel / vertex shaders and emitted by their own emitter (separate temporaries, merged by input name)
+		HlslEmitter? mem = null;
+		if ( maskKept.Count > 0 )
+		{
+			mem = new HlslEmitter( m.Mask!, "M" ) { Strict = Walk( maskKept ).ToHashSet() };
+			mem.Plan( maskKept );
+			foreach ( var kv in mem.TexDecls ) em.TexDecls[kv.Key] = kv.Value;
+			foreach ( var kv in mem.InputDecls ) em.InputDecls[kv.Key] = kv.Value;
+			em.Need.UnionWith( mem.Need );
+			em.InterpsUsed.UnionWith( mem.InterpsUsed );
+			em.UsesSceneZ |= mem.UsesSceneZ;
+		}
+
+		string E( ExprNode n ) => em.Text( n );
+		var guarded = new StringBuilder();
+		var clipColour = new StringBuilder();
+		var clipMask = new StringBuilder();
+		if ( keptDiscards.Count > 0 || maskKept.Count > 0 ) features.Add( "F_ALPHA_TEST" );
+		if ( keptDiscards.Count > 0 )
+		{
+			clipColour.Append( "\t\t#if ( F_ALPHA_TEST )\n" );
+			foreach ( var d in keptDiscards ) clipColour.Append( $"\t\t\tclip( {E( d )} ? -1.0 : 1.0 );\n" );
+			clipColour.Append( "\t\t#endif\n" );
+		}
+		if ( mem is not null )
+		{
+			clipMask.Append( "\t\t#if ( F_ALPHA_TEST )\n" );
+			foreach ( var d in maskKept ) clipMask.Append( $"\t\t\tclip( {mem.Text( d )} ? -1.0 : 1.0 );\n" );
+			clipMask.Append( "\t\t#endif\n" );
+		}
+
+		if ( gbuf )
+		{
+			res.Notes.Add( "GBuffer pass: RT0.rgb -> Albedo (pow 2.2); RT1.xyz -> m.Normal (the traced expression already applies the tangent frame, so it is a world normal in the RED frame, taken back to the engine axes); RT1.w is the game lighting pass's ROUGHNESS (docs/SHADER_LIGHTING.md, verified against the game's lighting shader) -> m.Roughness = saturate( RT1.w ); RT0.w translucency and RT2 specular colour have no s&box equivalent (ignored); RT3 velocity ignored" );
+			sb.Append( $"\t\tfloat3 vAlbedoGamma = float3( {E( t0.W[0]! )}, {E( t0.W[1]! )}, {E( t0.W[2]! )} );\n" );
+			sb.Append( $"\t\t// RT1.xyz is best-fit encoded ( 0.5 * n / max|n| * LUT + 0.5 ): the LUT only scales the vector, the direction is what matters\n" );
+			sb.Append( $"\t\tfloat3 vNormalRed = float3( {E( t1!.W[0]! )}, {E( t1.W[1]! )}, {E( t1.W[2]! )} ) * 2.0 - 1.0;\n" );
+			sb.Append( $"\t\tfloat flRoughness = {E( t1.W[3]! )};\n" );
+			sb.Append( "\t\tfloat3 vNormalWsOut = Tw3FromRed( vNormalRed );\n" );
+			guarded.Append( "\t\tm.Albedo = pow( saturate( vAlbedoGamma ), 2.2 );\n" );
+			guarded.Append( "\t\tm.Normal = vNormalWsOut / max( length( vNormalWsOut ), 0.00001 );\n" );
+			guarded.Append( "\t\tm.TextureCoords = i.vTextureCoords.xy;\n" );
+			guarded.Append( "\t\tm.Roughness = saturate( flRoughness );\n" );
+			guarded.Append( "\t\tm.Metalness = 0;\n\t\tm.AmbientOcclusion = 1;\n\t\tm.TintMask = 1;\n\t\tm.Opacity = 1;\n\t\tm.Emission = 0;\n\t\tm.Transmission = 0;\n" );
+		}
+		else
+		{
+			if ( blend ) { features.Add( "F_TRANSLUCENT" ); if ( additive ) features.Add( "F_ADDITIVE_BLEND" ); }
+			sb.Append( $"\t\tfloat flAlphaOut = {E( t0.W[3]! )};\n" );
+			if ( additive )
+			{
+				sb.Append( $"\t\tfloat3 vColourOut = float3( {E( t0.W[0]! )}, {E( t0.W[1]! )}, {E( t0.W[2]! )} );\n" );
+				res.Notes.Add( "forward additive: colour expression (it already contains cb2[2].xyz = g_vFxTint) -> m.Emission; Albedo 0; Opacity 1 (S_ADDITIVE_BLEND adds the colour)" );
+			}
+			else if ( !colourFallback )
+			{
+				sb.Append( $"\t\tfloat3 vColourOut = float3( {E( t0.W[0]! )}, {E( t0.W[1]! )}, {E( t0.W[2]! )} );\n" );
+				res.Notes.Add( "forward: colour expression -> m.Albedo directly (it is the shader's linear output colour; ASSUMED, no gamma conversion)" );
+			}
+			else
+			{
+				var diffuse = m.Nm.TexNames.Values.FirstOrDefault( v => v.Equals( "Diffuse", StringComparison.OrdinalIgnoreCase ) ) ?? m.Nm.TexNames.Values.FirstOrDefault( v => v.Contains( "diffuse", StringComparison.OrdinalIgnoreCase ) || v.Contains( "color", StringComparison.OrdinalIgnoreCase ) );
+				string fall = "float3( 0.5, 0.5, 0.5 )";
+				if ( diffuse is not null )
+				{
+					var san = GenSanitize( diffuse );
+					fall = $"Tex2DS( g_t_{san}, g_sSampler0, i.vTextureCoords.xy ).rgb";
+					var nrm = diffuse.Contains( "normal", StringComparison.OrdinalIgnoreCase );
+					em.TexDecls["g_t_" + san] = $"CreateInputTexture2D( Tw3_{san}, Linear, 8, \"None\", \"_color\", \",0/,0/0\", Default4( 0.50, 0.50, 0.50, 1.00 ) );\n\tTexture2D g_t_{san} < Channel( RGBA, Box( Tw3_{san} ), Linear ); OutputFormat( DXT5 ); SrgbRead( false ); >;";
+					fall = "pow( saturate( " + fall + " ), 2.2 )";
+				}
+				em.Approx.Add( "colour expression depends on lighting terms the tracer cannot resolve (loops / dynamic constant buffers): replaced by " + ( diffuse is null ? "grey 0.5" : "the raw '" + diffuse + "' texture rgb, pow 2.2" ) );
+				sb.Append( $"\t\tfloat3 vColourOut = {fall};\n" );
+			}
+			if ( additive )
+			{
+				guarded.Append( "\t\tm.Albedo = 0;\n\t\tm.Emission = vColourOut;\n\t\tm.Opacity = 1;\n" );
+			}
+			else
+			{
+				guarded.Append( "\t\tm.Albedo = " + ( colourFallback ? "vColourOut" : "saturate( vColourOut )" ) + ";\n\t\tm.Emission = 0;\n" );
+				guarded.Append( "\t\t#if ( S_TRANSLUCENT )\n\t\t\tm.Opacity = saturate( flAlphaOut );\n\t\t#else\n\t\t\tm.Opacity = 1;\n\t\t#endif\n" );
+			}
+			guarded.Append( "\t\tm.Normal = normalize( i.vNormalWs );\n\t\tm.TextureCoords = i.vTextureCoords.xy;\n\t\tm.Roughness = 1;\n\t\tm.Metalness = 0;\n\t\tm.AmbientOcclusion = 1;\n\t\tm.TintMask = 1;\n\t\tm.Transmission = 0;\n" );
+			res.Notes.Add( "forward pass: the game shader lights the surface itself; only colour and alpha are reproduced, s&box lights the result (Roughness 1, flat vertex normal)" );
+		}
+		if ( m.Nm.TexNames.Count == 0 && em.TexDecls.Count == 0 ) { }
+
+		// graph flags
+		var flags = GenGraphFlags( m.Graph );
+		if ( flags.TwoSided ) features.Add( "F_RENDER_BACKFACES" );
+
+		// prologue
+		var pro = new StringBuilder();
+		if ( em.Need.Contains( "worldpos" ) ) pro.Append( "\t\tfloat3 vWorldPosM = Tw3ToRed( i.vPositionWithOffsetWs.xyz + g_vCameraPositionWs ) * 0.0254;\n" );
+		if ( em.Need.Contains( "camera" ) ) pro.Append( "\t\tfloat3 vCamRed = Tw3ToRed( g_vCameraPositionWs ) * 0.0254;\n" );
+		if ( em.Need.Contains( "normal" ) ) pro.Append( "\t\tfloat3 vNormalIn = Tw3ToRed( i.vNormalWs );\n" );
+		if ( em.Need.Contains( "tangent" ) ) pro.Append( "\t\tfloat3 vTangentRed = Tw3ToRed( i.vTangentUWs );\n" );
+		if ( em.Need.Contains( "bitangent" ) ) pro.Append( "\t\tfloat3 vBitangentRed = Tw3ToRed( i.vTangentVWs );\n" );
+		if ( em.Need.Contains( "viewz" ) ) pro.Append( "\t\tfloat flViewZ = Depth::Linearize( Depth::Normalize( i.vPositionSs.z ), i.vPositionSs.xy ) * 0.0254;\n" );
+		if ( em.UsesSceneZ ) pro.Append( "\t\tfloat flSceneZ = Depth::GetLinear( i.vPositionSs.xy ) * 0.0254;\n" );
+
+		string baseName = GenBaseName( m.Graph, m.Tag );
+		var shader = new StringBuilder();
+		shader.Append( "// Generated by Tw3.Tool shader-gen from the game's compiled shaders (graph " + m.Graph.Replace( '\\', '/' ) + ", tag 0x" + m.Tag.ToString( "X" ) + ", pixel shader " + Hex( m.PsKey ) + ").\n" );
+		shader.Append( "// Features to set on the material: " + ( features.Count == 0 ? "none" : string.Join( ", ", features ) ) + ". Do not edit by hand; see docs/SHADERGEN.md.\n" );
+		shader.Append( "HEADER\n{\n\tDescription = \"Generated from " + m.Graph.Replace( '\\', '/' ) + " tag 0x" + m.Tag.ToString( "X" ) + "\";\n}\n\n" );
+		shader.Append( "FEATURES\n{\n\t#include \"common/features.hlsl\"\n\n\tFeature( F_ALPHA_TEST, 0..1, \"Alpha test\" );\n\tFeature( F_TRANSLUCENT, 0..1, \"Alpha blend (F_ADDITIVE_BLEND makes it additive)\" );\n}\n\n" );
+		shader.Append( "MODES\n{\n\tForward();\n\tDepth();\n}\n\n" );
+		shader.Append( "COMMON\n{\n\t#include \"common/shared.hlsl\"\n}\n\n" );
+		shader.Append( "struct VertexInput\n{\n\t#include \"common/vertexinput.hlsl\"\n};\n\n" );
+		shader.Append( "struct PixelInput\n{\n\t#include \"common/pixelinput.hlsl\"\n};\n\n" );
+		shader.Append( "VS\n{\n\t#include \"common/vertex.hlsl\"\n\n\tPixelInput MainVs( VertexInput v )\n\t{\n\t\tPixelInput i = ProcessVertex( v );\n\t\treturn FinalizeVertex( i );\n\t}\n}\n\n" );
+		shader.Append( "PS\n{\n" );
+		shader.Append( "\tStaticCombo( S_TRANSLUCENT, F_TRANSLUCENT, Sys( ALL ) );\n\tStaticCombo( S_ADDITIVE_BLEND, F_ADDITIVE_BLEND, Sys( ALL ) );\n\n" );
+		shader.Append( "\t#include \"common/pixel.hlsl\"\n\n" );
+		shader.Append( "\tRenderState( CullMode, F_RENDER_BACKFACES ? NONE : DEFAULT );\n\n" );
+		shader.Append( "\tSamplerState g_sSampler0 < Filter( Anisotropic ); AddressU( WRAP ); AddressV( WRAP ); >;\n" );
+		shader.Append( "\t// Textures are sampled RAW (no sRGB decode): the game does its colour maths on the gamma value (docs/SHADER_FORMULAS.md section 1.4).\n" );
+		foreach ( var d in em.TexDecls.Values ) shader.Append( '\t' ).Append( d ).Append( '\n' );
+		shader.Append( '\n' );
+		foreach ( var d in em.InputDecls.Values ) shader.Append( '\t' ).Append( d ).Append( '\n' );
+		shader.Append( "\n\t// The mount maps RED world axes (x, y, z) to engine (y, -x, z) and metres to inches; world-space vectors are converted back so the game's maths runs unchanged.\n" );
+		shader.Append( "\tfloat3 Tw3ToRed( float3 v ) { return float3( -v.y, v.x, v.z ); }\n\tfloat3 Tw3FromRed( float3 v ) { return float3( v.y, -v.x, v.z ); }\n\n" );
+		shader.Append( "\tfloat4 MainPs( PixelInput i ) : SV_Target0\n\t{\n\t\tMaterial m = Material::Init( i );\n" );
+		shader.Append( pro );
+		if ( mem is not null ) shader.Append( mem.Body );
+		shader.Append( clipMask );
+		shader.Append( em.Body );
+		shader.Append( clipColour );
+		shader.Append( sb );
+		shader.Append( guarded );
+		shader.Append( "\n\t\treturn ShadingModelStandard::Shade( i, m );\n\t}\n}\n" );
+
+		string text = shader.ToString();
+
+		Directory.CreateDirectory( outDir );
+		res.ShaderPath = Path.Combine( outDir, baseName + ".shader" );
+		res.ExprPath = Path.Combine( outDir, baseName + ".expr.json" );
+		File.WriteAllText( res.ShaderPath, text );
+		GenWriteJson( res.ExprPath, m, res, features, em );
+		res.Approximations.AddRange( em.Approx );
+		res.Unmapped.AddRange( em.Unmapped );
+		if ( mem is not null ) { res.Approximations.AddRange( mem.Approx ); res.Unmapped.AddRange( mem.Unmapped ); }
+		res.Notes.Add( "ops: " + string.Join( " ", res.OpsSeen ) );
+		var colourGate = keptIdx.Select( i => (Idx: i, Ssa: i < m.DiscardIds.Count ? m.DiscardIds[i] : -1) ).ToList();
+		var maskGate = m.Mask is null ? new List<(int Idx, int Ssa)>() : maskIdx.Select( i => (Idx: i, Ssa: i < m.Mask.DiscardIds.Count ? m.Mask.DiscardIds[i] : -1) ).ToList();
+		res.Check = GenSelfCheck( m, res.ExprPath, colourGate, maskGate, out res.CheckErr );
+		if ( !gbuf )
+		{
+			res.AlphaExact = !GenLeavesApproximate( m, new[] { t0.W[3]! } );
+			res.ColourExact = additive || !colourFallback ? !GenLeavesApproximate( m, new[] { t0.W[0]!, t0.W[1]!, t0.W[2]! } ) : false;
+			res.Notes.Add( $"alpha expression exact: {res.AlphaExact}; colour expression exact: {res.ColourExact}" );
+		}
+		res.Status = em.Approx.Count == 0 && ( mem is null || mem.Approx.Count == 0 ) ? "complete" : "partial";
+	}
+}

@@ -261,4 +261,46 @@ static class ShaderCacheProbe
 		Console.WriteLine( $"extracted {n} blobs ({bad} problems, {skipped} stub/empty entries skipped) to {outDir}" );
 		return bad == 0 ? 0 : 1;
 	}
+
+	const string StaticCachePath = @"D:\Games\Steam\steamapps\common\The Witcher 3\content\content0\staticshaderDx12_0.cache";
+	const string DxcPath = @"C:\Program Files (x86)\Windows Kits\10\bin\10.0.22621.0\x64\dxc.exe";
+
+	// Tw3.Tool shader-static-scan <outDir>: disassemble every shader of staticshaderDx12_0.cache with dxc (text stays in outDir, in the scratchpad)
+	// and print one summary line per shader: stage, instruction count, texture sample kinds, render targets, whether it contains the
+	// gamma constants 2.2 and 1/2.2 (0x40019999A0000000 / 0x3FDD1743E0000000), and the buffer registers it reads.
+	public static int StaticScan( string outDir )
+	{
+		Directory.CreateDirectory( outDir );
+		using var fs = File.OpenRead( StaticCachePath );
+		var entries = Walk( fs, true, out _, out _ );
+		var blobs = new List<(string Key, byte[] Blob)>();
+		foreach ( var e in entries ) { var b = ReadBlob( fs, e ); if ( b.Length > 0 ) blobs.Add( (e.KeyHex, b) ); }
+		var lines = new string[blobs.Count];
+		Parallel.For( 0, blobs.Count, new ParallelOptions { MaxDegreeOfParallelism = 6 }, i =>
+		{
+			var (key, blob) = blobs[i];
+			var ll = Path.Combine( outDir, key + ".ll" );
+			if ( !File.Exists( ll ) || new FileInfo( ll ).Length < 100 )
+			{
+				var dxbc = Path.Combine( outDir, key + ".dxbc" );
+				File.WriteAllBytes( dxbc, blob );
+				var psi = new System.Diagnostics.ProcessStartInfo( DxcPath, $"-dumpbin \"{dxbc}\"" ) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
+				using var p = System.Diagnostics.Process.Start( psi )!;
+				var err = p.StandardError.ReadToEndAsync();
+				var text = p.StandardOutput.ReadToEnd();
+				p.WaitForExit();
+				File.Delete( dxbc );
+				if ( text.Length < 100 ) { lines[i] = key + "	dxc failed"; return; }
+				File.WriteAllText( ll, text );
+			}
+			var t = File.ReadAllText( ll );
+			CheckDxbc( blob, out int stage, out _, out _ );
+			int Count( string needle ) { int n = 0, at = 0; while ( ( at = t.IndexOf( needle, at, StringComparison.Ordinal ) ) >= 0 ) { n++; at += needle.Length; } return n; }
+			var cbs = System.Text.RegularExpressions.Regex.Matches( t, @"cbufferLoadLegacy\.f32\(i32 59, %dx.types.Handle %\d+, i32 (\d+)" ).Count;
+			int targets = System.Text.RegularExpressions.Regex.Matches( t, @"^; SV_Target\s+(\d+)", System.Text.RegularExpressions.RegexOptions.Multiline ).Count;
+			lines[i] = $"{key}	{StageName( stage )}	ins {Count( " = " )}	sample {Count( "dx.op.sample.f32" )} bias {Count( "dx.op.sampleBias" )} lod {Count( "dx.op.sampleLevel" )} cmp {Count( "dx.op.sampleCmp" )} load {Count( "dx.op.textureLoad" )} rawbuf {Count( "dx.op.rawBufferLoad" )}	SV_Target {targets}	gamma {( t.Contains( "0x40019999A0000000" ) ? "2.2" : "-" )}/{( t.Contains( "0x3FDD1743E0000000" ) ? "0.4545" : "-" )}	cbload {cbs}";
+		} );
+		foreach ( var l in lines ) Console.WriteLine( l );
+		return 0;
+	}
 }
