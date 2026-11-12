@@ -556,6 +556,9 @@ public static class Tw3Probe
 		var n = Texture.Load( $"mount://witcher3/{normal}.vtex" );
 		mat.Set( "g_tColor", color );
 		mat.Set( "g_tNormal", n );
+		// Both naming families: the stock shaders take g_tColor / g_tNormal, the generated shaders g_t_Diffuse / g_t_Normal (docs\SHADERGEN_WIRING.md), so the demo renders whatever shader is passed.
+		mat.Set( "g_t_Diffuse", color );
+		mat.Set( "g_t_Normal", n );
 		mat.Set( "g_tAmbientOcclusion", Texture.White );
 		Log.Info( $"tw3_shaderdemo: color={color?.Width}x{color?.Height} normal={n?.Width}x{n?.Height}" );
 
