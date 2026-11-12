@@ -33,6 +33,13 @@ public sealed class MeshGeometry
 	/// <summary>Skinned chunks only: four bone slots per vertex (indices into <see cref="W2Mesh.BoneNames"/>) and their weights, which sum to 1.</summary>
 	public byte[]? BoneIndices { get; init; }
 	public float[]? BoneWeights { get; init; }
+	/// <summary>
+	/// Per vertex, the sign the engine multiplies cross( normal, tangent ) by to get the bitangent, from the 2-bit w of the stored tangent word: <c>-1</c> when it is 0 (the engine's default for a vertex
+	/// built without one) and <c>+1</c> when it is 3. The bit flags a mirrored UV island: the stored tangent follows dP/du in both cases and the bit tells which way the bitangent goes. Its meaning was
+	/// measured, not documented: over 583 static meshes it agrees with the handedness of the UV mapping in 89 % to 95 % of the triangles (98 % by area for props), and the game's own
+	/// shaders read it, so the mount follows the data. Null for position-only chunks.
+	/// </summary>
+	public float[]? TangentSigns { get; init; }
 }
 
 /// <summary>
@@ -277,6 +284,7 @@ public sealed class W2Mesh
 		var uv = new Vector2[n];
 		var nrm = new Vector3[n];
 		var tan = new Vector3[n];
+		var tangentSigns = chunk.IsShadowOnly ? null : new float[n];
 
 		var posAt = chunk.StreamOffsets[0];
 		var stride = chunk.IsSkinned ? 16 : 8;
@@ -311,7 +319,9 @@ public sealed class W2Mesh
 				var t = buffer.AsSpan( uvAt + i * 4, 4 );
 				uv[i] = new Vector2( (float)BitConverter.UInt16BitsToHalf( BinaryPrimitives.ReadUInt16LittleEndian( t ) ), (float)BitConverter.UInt16BitsToHalf( BinaryPrimitives.ReadUInt16LittleEndian( t[2..] ) ) );
 				nrm[i] = Unpack1010102( BinaryPrimitives.ReadUInt32LittleEndian( buffer.AsSpan( nrmAt + i * 8 ) ) );
-				tan[i] = Unpack1010102( BinaryPrimitives.ReadUInt32LittleEndian( buffer.AsSpan( nrmAt + i * 8 + 4 ) ) );
+				var tangentWord = BinaryPrimitives.ReadUInt32LittleEndian( buffer.AsSpan( nrmAt + i * 8 + 4 ) );
+				tan[i] = Unpack1010102( tangentWord );
+				tangentSigns![i] = (tangentWord >> 30) >= 2 ? 1f : -1f;
 			}
 		}
 
@@ -321,7 +331,7 @@ public sealed class W2Mesh
 			idx[i] = BinaryPrimitives.ReadUInt16LittleEndian( buffer.AsSpan( idxAt + i * 2 ) );
 
 		var repaired = RepairNormals( pos, nrm, idx, chunk.IsShadowOnly );
-		return new MeshGeometry { Positions = pos, Uvs = uv, Normals = nrm, Tangents = tan, Indices = idx, RepairedNormals = repaired, BoneIndices = boneIds, BoneWeights = boneWeights };
+		return new MeshGeometry { Positions = pos, Uvs = uv, Normals = nrm, Tangents = tan, Indices = idx, RepairedNormals = repaired, BoneIndices = boneIds, BoneWeights = boneWeights, TangentSigns = tangentSigns };
 	}
 
 	/// <summary>

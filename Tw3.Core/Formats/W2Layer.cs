@@ -427,3 +427,151 @@ public sealed class W2FoliageCell
 		}
 	}
 }
+
+/// <summary>Where a <see cref="PlacementRow"/> comes from.</summary>
+public enum PlacementSource
+{
+	/// <summary>An object row of the layer's CSectorData (types 1, 2, 3, 7, 10).</summary>
+	SectorObject,
+	/// <summary>A mesh component of the .w2ent template a layer entity instantiates (after include and appearance resolution).</summary>
+	TemplateComponent,
+	/// <summary>A mesh component stored in the layer itself, for an entity without template (child chunk or streamingDataBuffer).</summary>
+	LayerComponent,
+}
+
+/// <summary>
+/// One placed resource in world space: <see cref="Matrix"/> maps the resource's local space to the world (12 floats: 3x3 rows with scale folded in, row-vector convention, then the translation; RED metres, X east, Y north, Z up).
+/// The mount converts to engine space with (y, -x, z) * 39.37.
+/// </summary>
+public sealed class PlacementRow
+{
+	public required string Layer { get; init; }
+	public required PlacementSource Source { get; init; }
+	/// <summary>Sector object type (1 mesh, 2 collision twin of a mesh, 3 decal, 7 mesh with extra data, 10 particle); 0 for entity rows.</summary>
+	public byte SectorType { get; init; }
+	public int EntityChunk { get; init; } = -1;
+	public string EntityType { get; init; } = "";
+	public string? Template { get; init; }
+	/// <summary>Depot path of the .w2mesh (.xbm for decals, .w2p for particles); null when the sector resource hash is not in the bundles.</summary>
+	public string? Resource { get; init; }
+	public required float[] Matrix { get; init; }
+	public string ComponentName { get; init; } = "";
+	public string ComponentType { get; init; } = "";
+	public bool BoneAttached { get; init; }
+	public bool BrokenChain { get; init; }
+	/// <summary>Entity-derived row whose mesh and position (within 5 cm) also appear as a sector object row of the same layer, i.e. the mesh is placed twice if both are instanced.</summary>
+	public bool DuplicatesSector { get; set; }
+	public string? Appearance { get; init; }
+}
+
+/// <summary>Counts of what a layer's entities yielded and what was left out, for <see cref="PlacementTable.Build"/>.</summary>
+public sealed class PlacementStats
+{
+	public int Entities;
+	public int EntitiesWithTemplate;
+	public int MissingTemplates;
+	public int TemplateResolvedToMesh;
+	public int TemplateWithoutMesh;
+	public int UnresolvedSectorResources;
+	public Dictionary<string, int> NonMeshComponents { get; } = [];
+	public Dictionary<string, int> MissingTemplatePaths { get; } = [];
+
+	public void Add( PlacementStats o )
+	{
+		Entities += o.Entities; EntitiesWithTemplate += o.EntitiesWithTemplate; MissingTemplates += o.MissingTemplates; TemplateResolvedToMesh += o.TemplateResolvedToMesh;
+		TemplateWithoutMesh += o.TemplateWithoutMesh; UnresolvedSectorResources += o.UnresolvedSectorResources;
+		foreach ( var (k, n) in o.NonMeshComponents ) NonMeshComponents[k] = NonMeshComponents.GetValueOrDefault( k ) + n;
+		foreach ( var (k, n) in o.MissingTemplatePaths ) MissingTemplatePaths[k] = MissingTemplatePaths.GetValueOrDefault( k ) + n;
+	}
+}
+
+/// <summary>Builds the world-space placement table of one layer: sector objects directly, entities through their templates (or their own components).</summary>
+public static class PlacementTable
+{
+	/// <param name="pathOfHash">FNV-1a 64 path hash (as in the sector resource records) to depot path, null when unknown.</param>
+	/// <param name="appearance">Appearance passed to <see cref="EntityLibrary.Resolve"/> for template entities ("*" = the first one a template offers, null = none).</param>
+	public static List<PlacementRow> Build( string layerPath, W2Layer layer, EntityLibrary library, Func<ulong, string?> pathOfHash, PlacementStats stats, string? appearance = "*" )
+	{
+		var rows = new List<PlacementRow>();
+		if ( layer.Sector is { } sector )
+			foreach ( var o in sector.Objects )
+			{
+				if ( !o.HasResource )
+					continue;
+
+				string? path = null;
+				if ( o.ResourceIndex > 0 && o.ResourceIndex < sector.Resources.Count )
+					path = pathOfHash( sector.Resources[o.ResourceIndex].Hash );
+				if ( path is null )
+					stats.UnresolvedSectorResources++;
+
+				var (x, y, z) = o.Translation;
+				rows.Add( new PlacementRow { Layer = layerPath, Source = PlacementSource.SectorObject, SectorType = o.Type, Resource = path, Matrix = [.. o.Matrix3(), x, y, z] } );
+			}
+
+		var sectorKeys = new HashSet<(string, int, int, int)>();
+		foreach ( var r in rows.Where( r => r.SectorType is 1 or 7 && r.Resource is not null ) )
+			sectorKeys.Add( Key( r.Resource!, r.Matrix ) );
+
+		foreach ( var e in layer.Entities )
+		{
+			stats.Entities++;
+			var entityMatrix = e.Transform.ToMatrix();
+			if ( e.Template is not null )
+			{
+				stats.EntitiesWithTemplate++;
+				if ( library.Get( e.Template ) is null )
+				{
+					stats.MissingTemplates++;
+					stats.MissingTemplatePaths[e.Template] = stats.MissingTemplatePaths.GetValueOrDefault( e.Template ) + 1;
+					continue;
+				}
+
+				var any = false;
+				foreach ( var part in library.Resolve( e.Template, appearance ) )
+				{
+					if ( part.Mesh is null )
+					{
+						stats.NonMeshComponents[part.Component.TypeName] = stats.NonMeshComponents.GetValueOrDefault( part.Component.TypeName ) + 1;
+						continue;
+					}
+
+					any = true;
+					var row = new PlacementRow
+					{
+						Layer = layerPath, Source = PlacementSource.TemplateComponent, EntityChunk = e.ChunkIndex, EntityType = e.TypeName, Template = e.Template, Resource = part.Mesh,
+						Matrix = RedTransform.Combine( part.Matrix, entityMatrix ), ComponentName = part.Component.Name, ComponentType = part.Component.TypeName,
+						BoneAttached = part.BoneAttached, BrokenChain = part.BrokenChain, Appearance = part.Appearance,
+					};
+					row.DuplicatesSector = sectorKeys.Contains( Key( part.Mesh, row.Matrix ) );
+					rows.Add( row );
+				}
+
+				if ( any ) stats.TemplateResolvedToMesh++; else stats.TemplateWithoutMesh++;
+				continue;
+			}
+
+			foreach ( var c in e.Components )
+			{
+				if ( c.Mesh is null )
+				{
+					stats.NonMeshComponents[c.TypeName] = stats.NonMeshComponents.GetValueOrDefault( c.TypeName ) + 1;
+					continue;
+				}
+
+				var row = new PlacementRow
+				{
+					Layer = layerPath, Source = PlacementSource.LayerComponent, EntityChunk = e.ChunkIndex, EntityType = e.TypeName, Resource = c.Mesh,
+					Matrix = RedTransform.Combine( c.Local.ToMatrix(), entityMatrix ), ComponentName = c.Name, ComponentType = c.TypeName,
+				};
+				row.DuplicatesSector = sectorKeys.Contains( Key( c.Mesh, row.Matrix ) );
+				rows.Add( row );
+			}
+		}
+
+		return rows;
+	}
+
+	static (string, int, int, int) Key( string path, float[] m ) =>
+		(path.Replace( "\\", "/" ).ToLowerInvariant(), (int)MathF.Round( m[9] * 20 ), (int)MathF.Round( m[10] * 20 ), (int)MathF.Round( m[11] * 20 ));
+}

@@ -16,6 +16,19 @@ public enum AnimOrientationMethod
 	AsFloatXyzSignedWInLastBit,
 }
 
+/// <summary>What the animation's streamed part (the deferred buffer, addressed after the inline data) turned out to be.</summary>
+public enum AnimStreamState
+{
+	/// <summary>No track points behind the inline data.</summary>
+	NotStreamed,
+	/// <summary>Tracks point into a deferred buffer and its orientation keys are unit quaternions.</summary>
+	Valid,
+	/// <summary>Tracks point behind the inline data but the animation has no deferred buffer (the streamed part is not in the install). The fallback poses are used.</summary>
+	Missing,
+	/// <summary>A deferred buffer exists but it does not hold track data (zero-filled or serialized property records), so most streamed orientation keys are not unit quaternions. The fallback poses are used.</summary>
+	Unusable,
+}
+
 /// <summary>One track (position, orientation or scale of one bone): how it is stored and where.</summary>
 /// <param name="Compression">0 = 32-bit floats, 1 = 24-bit (top three bytes of a float), 2 = 16-bit (top half of a float).</param>
 /// <param name="NumFrames">Number of keys; 1 means constant. Key i sits at time min( i * Dt, animation duration ).</param>
@@ -40,6 +53,12 @@ public sealed class DecodedAnimation
 	public required TrackKeys<Vector3>[] Scales { get; init; }
 	/// <summary>The animation's float tracks (facial animation weights; empty for body animations), one scalar track each.</summary>
 	public TrackKeys<float>[] FloatTracks { get; init; } = Array.Empty<TrackKeys<float>>();
+	/// <summary>How the streamed part of the animation was handled.</summary>
+	public AnimStreamState Stream { get; init; } = AnimStreamState.NotStreamed;
+	/// <summary>Tracks (bone and float tracks) that were not read from the streamed part but replaced by their single fallback pose key (<see cref="AnimStreamState.Missing"/> and <see cref="AnimStreamState.Unusable"/>).</summary>
+	public int FallbackTracks { get; init; }
+	/// <summary>Tracks that had to be left empty because even the fallback pose was not available.</summary>
+	public int EmptyTracks { get; init; }
 	public int BoneCount => Positions.Length;
 
 	/// <summary>Local transform of a bone at a time (linear for position and scale, spherical for rotation).</summary>
@@ -133,38 +152,99 @@ public sealed class W2Animation
 	/// <summary>
 	/// Decodes every track. <paramref name="readDeferredBuffer"/> receives the buffer index to read (the <c>Index</c> of the file's buffer entry, i.e. the n of
 	/// <c>&lt;set path&gt;.&lt;n&gt;.buffer</c>) and returns that file's bytes; it is only called when the animation keeps its data in a deferred buffer.
+	/// If the streamed part is absent or not track data (see <see cref="AnimStreamState"/>) the tracks that live in it get their one-key fallback pose from <c>fallbackData</c>.
+	/// <paramref name="normalize"/> false keeps the raw decoded quaternion length (used to verify unit length).
 	/// </summary>
-	public DecodedAnimation Decode( Func<int, byte[]> readDeferredBuffer )
+	public DecodedAnimation Decode( Func<int, byte[]> readDeferredBuffer, bool normalize = true )
 	{
 		var b = ReadBuffer() ?? throw new InvalidDataException( $"animation '{Name}' has no bitwise-compressed buffer" );
 		var data = LoadData( b, readDeferredBuffer );
+		var inlineLength = b.Get<Cr2wArray>( "data" )?.Items.Count ?? 0;
 		var method = ReadMethod( b );
 		var tracks = ReadTracks( b );
 		var floatTracks = ReadFloatTracks( b );
 		var duration = Real( b, "duration" );
-		var result = new DecodedAnimation
-		{
-			Duration = duration > 0 ? duration : Duration,
-			Dt = Real( b, "dt" ),
-			NumFrames = (int)Num( b, "numFrames" ),
-			Positions = new TrackKeys<Vector3>[tracks.Length],
-			Orientations = new TrackKeys<Quaternion>[tracks.Length],
-			Scales = new TrackKeys<Vector3>[tracks.Length],
-			FloatTracks = new TrackKeys<float>[floatTracks.Length],
-		};
+		var stream = ClassifyStream( data, inlineLength, tracks, method );
+		var useFallback = stream is AnimStreamState.Missing or AnimStreamState.Unusable;
+		var fallbackSpace = useFallback ? LoadFallbackSpace( b, data, inlineLength ) : data;
+		var fallbackTracks = 0;
+		var emptyTracks = 0;
+		var animationDuration = duration > 0 ? duration : Duration;
+		var positions = new TrackKeys<Vector3>[tracks.Length];
+		var orientations = new TrackKeys<Quaternion>[tracks.Length];
+		var scales = new TrackKeys<Vector3>[tracks.Length];
+		var floats = new TrackKeys<float>[floatTracks.Length];
 
+		// A track that lives in the streamed part is replaced by its first key from the fallback pose block when the streamed part cannot be used.
+		T Read<T>( AnimTrack t, Func<byte[], AnimTrack, T> decode, T empty )
+		{
+			if ( !useFallback || t.NumFrames <= 0 || t.Address < inlineLength ) return decode( data, t );
+			fallbackTracks++;
+			try { return decode( fallbackSpace, t with { NumFrames = 1, Address = t.AddressFallback } ); }
+			catch ( InvalidDataException ) { emptyTracks++; return empty; }
+		}
+
+		var noVectors = new TrackKeys<Vector3>( Array.Empty<float>(), Array.Empty<Vector3>() );
+		var noRotations = new TrackKeys<Quaternion>( Array.Empty<float>(), Array.Empty<Quaternion>() );
+		var noFloats = new TrackKeys<float>( Array.Empty<float>(), Array.Empty<float>() );
 		for ( var i = 0; i < tracks.Length; i++ )
 		{
-			result.Positions[i] = DecodeVectors( data, tracks[i].Position, result.Duration );
-			result.Scales[i] = DecodeVectors( data, tracks[i].Scale, result.Duration );
-			result.Orientations[i] = DecodeOrientations( data, tracks[i].Orientation, method, result.Duration );
+			positions[i] = Read( tracks[i].Position, ( d, t ) => DecodeVectors( d, t, animationDuration ), noVectors );
+			scales[i] = Read( tracks[i].Scale, ( d, t ) => DecodeVectors( d, t, animationDuration ), noVectors );
+			orientations[i] = Read( tracks[i].Orientation, ( d, t ) => DecodeOrientations( d, t, method, animationDuration, normalize ), noRotations );
 		}
 
 		const int floatBase = 0; // float track addresses share the bone tracks' address space
 		for ( var i = 0; i < floatTracks.Length; i++ )
-			result.FloatTracks[i] = DecodeFloats( data, floatTracks[i], floatBase, result.Duration );
+			floats[i] = Read( floatTracks[i], ( d, t ) => DecodeFloats( d, t, floatBase, animationDuration ), noFloats );
 
-		return result;
+		return new DecodedAnimation
+		{
+			Duration = animationDuration, Dt = Real( b, "dt" ), NumFrames = (int)Num( b, "numFrames" ), Positions = positions, Orientations = orientations, Scales = scales,
+			FloatTracks = floats, Stream = stream, FallbackTracks = fallbackTracks, EmptyTracks = emptyTracks,
+		};
+	}
+
+	/// <summary>The inline data followed by the <c>fallbackData</c> block: the address space that <c>dataAddrFallback</c> indexes (one key per streamed track).</summary>
+	static byte[] LoadFallbackSpace( Cr2wStruct b, byte[] data, int inlineLength )
+	{
+		var items = b.Get<Cr2wArray>( "fallbackData" )?.Items;
+		var space = new byte[inlineLength + (items?.Count ?? 0)];
+		Array.Copy( data, space, Math.Min( inlineLength, data.Length ) );
+		for ( var i = 0; items is not null && i < items.Count; i++ ) space[inlineLength + i] = (byte)((Cr2wScalar)items[i]).Integer;
+		return space;
+	}
+
+	/// <summary>
+	/// Decides whether the streamed part (everything behind the inline data) can be trusted. In the install the deferred buffer of nine animations is not track data (three are all zero bytes,
+	/// six hold serialized property records of unrelated tracks) and two animations have no deferred buffer at all; every streamed orientation track of those fails the unit-length test,
+	/// while no other animation has more than a minority of streamed orientation tracks off unit length.
+	/// </summary>
+	static AnimStreamState ClassifyStream( byte[] data, int inlineLength, AnimBoneTrack[] tracks, AnimOrientationMethod method )
+	{
+		var streamedOrientations = new HashSet<AnimTrack>();
+		var anyStreamed = false;
+		foreach ( var t in tracks )
+		{
+			foreach ( var x in new[] { t.Position, t.Orientation, t.Scale } )
+				if ( x.NumFrames > 0 && x.Address >= inlineLength ) anyStreamed = true;
+			if ( t.Orientation.NumFrames > 0 && t.Orientation.Address >= inlineLength ) streamedOrientations.Add( t.Orientation with { AddressFallback = 0, Dt = 0 } );
+		}
+
+		if ( !anyStreamed ) return AnimStreamState.NotStreamed;
+		if ( data.Length <= inlineLength ) return AnimStreamState.Missing;
+
+		var failing = 0;
+		foreach ( var t in streamedOrientations )
+		{
+			try
+			{
+				if ( DecodeOrientations( data, t, method, 0, false ).Values.Any( q => !(Math.Abs( q.Length() - 1 ) <= 0.1f) ) ) failing++;
+			}
+			catch ( InvalidDataException ) { failing++; }
+		}
+
+		return failing > 0 && failing * 2 >= streamedOrientations.Count ? AnimStreamState.Unusable : AnimStreamState.Valid;
 	}
 
 	/// <summary>The float tracks of the animation (facial weights), as listed in the buffer's <c>tracks</c> array.</summary>
@@ -182,11 +262,34 @@ public sealed class W2Animation
 		return new TrackKeys<float>( KeyTimes( t, duration ), values );
 	}
 
+	/// <summary>
+	/// Counts property-header lookalikes (u16 name, u16 type, u32 size 8) in the first 512 bytes at <paramref name="start"/>. The streamed part of a few animations does not hold track data but
+	/// serialized property records of another animation's tracks (such a header is e.g. <c>dataAddr</c> with a u32 value); real track bytes give no or almost no matches.
+	/// </summary>
+	public static int CountPropertyHeaders( byte[] data, int start )
+	{
+		var count = 0;
+		var end = Math.Min( data.Length - 8, start + 512 );
+		for ( var p = Math.Max( 0, start ); p < end; p++ )
+			if ( data[p] != 0 && data[p + 1] == 0 && data[p + 2] != 0 && data[p + 3] == 0 && data[p + 4] == 8 && data[p + 5] == 0 && data[p + 6] == 0 && data[p + 7] == 0 )
+				count++;
+		return count;
+	}
+
 	/// <summary>The raw track table of the animation (no data is decoded).</summary>
 	public AnimBoneTrack[] ReadTrackTable() => ReadBuffer() is { } b ? ReadTracks( b ) : Array.Empty<AnimBoneTrack>();
 
 	/// <summary>The orientation packing of the animation.</summary>
 	public AnimOrientationMethod OrientationMethod => ReadBuffer() is { } b ? ReadMethod( b ) : AnimOrientationMethod.PackIn64bitsW;
+
+	/// <summary>The buffer's <c>version</c> (0, 1 or 2).</summary>
+	public int BufferVersion => ReadBuffer() is { } b ? (int)Num( b, "version" ) : -1;
+
+	/// <summary>The <c>fallbackData</c> bytes (the poses used while the streamed part is not loaded), empty if absent.</summary>
+	public byte[] ReadFallbackData() => ReadBuffer() is { } b && b.Get<Cr2wArray>( "fallbackData" )?.Items is { } items ? items.Select( x => (byte)((Cr2wScalar)x).Integer ).ToArray() : Array.Empty<byte>();
+
+	/// <summary>Sizes of the two parts of the animation data and the buffer's <c>nonStreamableBones</c>.</summary>
+	public (int InlineLength, int NonStreamableBones, int DeferredData) ReadSplit() => ReadBuffer() is { } b ? (b.Get<Cr2wArray>( "data" )?.Items.Count ?? 0, (int)Num( b, "nonStreamableBones" ), (int)Num( b, "deferredData" )) : (0, 0, 0);
 
 	/// <summary>The animation's data bytes (inline or from the deferred buffer).</summary>
 	public byte[] ReadData( Func<int, byte[]> readDeferredBuffer ) => ReadBuffer() is { } b ? LoadData( b, readDeferredBuffer ) : Array.Empty<byte>();
@@ -313,6 +416,12 @@ public sealed class W2Animation
 		for ( var i = 0; i < values.Length; i++ )
 		{
 			var o = t.Address + i * size;
+			if ( method != AnimOrientationMethod.AsFloatXyzSignedWInLastBit && IsZero( data, o, size ) )
+			{
+				values[i] = Quaternion.Identity; // all-zero packed bytes would decode to (-1, -1, -1, -1): an unset key, which is read as no rotation
+				continue;
+			}
+
 			switch ( method )
 			{
 				case AnimOrientationMethod.PackIn64bitsW:
@@ -340,6 +449,12 @@ public sealed class W2Animation
 		return new TrackKeys<Quaternion>( KeyTimes( t, duration ), values );
 	}
 
+	static bool IsZero( byte[] d, int o, int size )
+	{
+		for ( var k = 0; k < size; k++ ) if ( d[o + k] != 0 ) return false;
+		return true;
+	}
+
 	static float Unpack16( byte[] d, int o ) => (BitConverter.ToUInt16( d, o ) - 32768) / 32768f;
 	static float Unpack12( ulong v ) => ((int)(v & 0xFFF) - 2048) / 2048f;
 }
@@ -353,6 +468,24 @@ public sealed class W2Anims
 	public IReadOnlyList<W2Animation> Animations { get; }
 
 	W2Anims( List<W2Animation> animations ) => Animations = animations;
+
+	/// <summary>
+	/// Names of the float tracks (facial weights) that a mimic animation's <see cref="DecodedAnimation.FloatTracks"/> index, read from a face definition (<c>.w3fac</c>, CMimicFace): the <c>tracks</c> of its
+	/// float-track skeleton. All 301 faces list the same 148 names; mimic animations carry the first 145 (some 148). The index-to-name mapping is assumed (count and bone count match), not value-tested.
+	/// </summary>
+	public static IReadOnlyList<string> ReadFloatTrackNames( byte[] w3fac )
+	{
+		var file = Cr2wFile.Parse( w3fac );
+		for ( var i = 0; i < file.Chunks.Count; i++ )
+		{
+			if ( file.Chunks[i].TypeName != "CSkeleton" ) continue;
+			var skeleton = Cr2wReader.ReadChunk( file, file.Chunks[i], out _ );
+			if ( skeleton.Get<Cr2wArray>( "tracks" ) is not { } tracks ) continue;
+			return tracks.Items.Select( t => (((Cr2wStruct)t).Get( "name" ) as Cr2wScalar)?.Text ?? "" ).ToList();
+		}
+
+		return Array.Empty<string>();
+	}
 
 	public static W2Anims Parse( byte[] data )
 	{
