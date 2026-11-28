@@ -11,9 +11,9 @@ namespace Sandbox.Mounting.Witcher3;
 class MeshLoader( BundleEntry file ) : ResourceLoader<Witcher3Mount>
 {
 	/// <summary>REDengine is Z-up, X right, Y forward, in metres; the engine is Z-up, X forward, Y left, in inches. A rotation about Z, so winding is unchanged.</summary>
-	const float MetresToInches = 39.3700787f;
+	internal const float MetresToInches = 39.3700787f;
 
-	static Vector3 Convert( System.Numerics.Vector3 v ) => new Vector3( v.Y, -v.X, v.Z ) * MetresToInches;
+	internal static Vector3 Convert( System.Numerics.Vector3 v ) => new Vector3( v.Y, -v.X, v.Z ) * MetresToInches;
 	static Vector3 ConvertDirection( System.Numerics.Vector3 v ) => new Vector3( v.Y, -v.X, v.Z );
 
 	/// <summary>Skinned vertex: four bone indices and weights as bytes, indices into the model's skeleton.</summary>
@@ -53,9 +53,7 @@ class MeshLoader( BundleEntry file ) : ResourceLoader<Witcher3Mount>
 		var buffer = Host.Index.Read( bufferPath );
 
 		// Real (UV + normal) chunks; meshes that only have position-only entries (shadow and collision proxies) use those, one per distinct buffer range.
-		var real = mesh.Chunks.Where( c => !c.IsShadowOnly && c.VertexCount > 0 ).ToList();
-		if ( real.Count == 0 )
-			real = mesh.Chunks.Where( c => c.VertexCount > 0 ).DistinctBy( c => (c.StreamOffsets[0], c.IndexByteOffset) ).ToList();
+		var real = MeshLods.RealChunks( mesh );
 		if ( real.Count == 0 )
 			throw new NotSupportedException( $"{file.Name}: no drawable chunks" );
 
@@ -66,10 +64,7 @@ class MeshLoader( BundleEntry file ) : ResourceLoader<Witcher3Mount>
 			real = visible;
 
 		// LODs are bit n of each chunk's mask; renderLODs holds the distance (metres) where each starts. A mask bit beyond the declared LODs is ignored.
-		var lodCount = Witcher3Mount.Switch( "onelod" ) ? 1 : Math.Max( 1, mesh.LodDistances.Count );
-		var lods = Enumerable.Range( 0, Math.Min( lodCount, 8 ) ).Where( l => real.Any( c => (c.LodMask & (1 << l)) != 0 ) ).ToList();
-		if ( lods.Count == 0 )
-			lods.Add( Enumerable.Range( 0, 8 ).First( l => real.Any( c => (c.LodMask & (1 << l)) != 0 ) ) );
+		var lods = MeshLods.Levels( real, mesh.LodDistances.Count, Witcher3Mount.Switch( "onelod" ) );
 
 		var materials = new Dictionary<int, Material>();
 		var engineMeshes = new Dictionary<MeshChunk, Mesh>();
@@ -165,6 +160,21 @@ class MeshLoader( BundleEntry file ) : ResourceLoader<Witcher3Mount>
 				builder.WithLodDistance( level, mesh.LodDistances[lod] * MetresToInches );
 		}
 
+		// Collision: by default the game's own shapes from collision.cache (CacheCollision; boxes, spheres, capsules, hulls, static triangle meshes). A mesh without a cache entry
+		// gets no collision (in White Orchard those are hay decals, ivy, puddles, rope fences, shutters: things the game does not collide with); the "decompfallback" switch gives
+		// them the render geometry below instead. "nocachecollision" uses the render geometry for every mesh ("meshcollision" also forces that path). Skinned meshes get none.
+		var decompose = !Witcher3Mount.Switch( "nocollision" );
+		if ( decompose && skeleton is null && !Witcher3Mount.Switch( "nocachecollision" ) && !Witcher3Mount.Switch( "meshcollision" ) )
+		{
+			if ( CacheCollision.Add( builder, Host, file.Name ) is { } cached )
+			{
+				Witcher3Mount.Trace( "collision", $"{Path}: cache {cached.Boxes} boxes, {cached.Spheres} spheres, {cached.Capsules} capsules, {cached.Hulls} hulls, {cached.Meshes} meshes, {cached.Skipped} skipped" );
+				decompose = false;
+			}
+			else if ( !Witcher3Mount.Switch( "decompfallback" ) )
+				decompose = false;
+		}
+
 		// Without physics geometry the engine falls back to a box. Exact triangle-mesh collision from the most detailed LOD (static; the engine cannot simulate it).
 		var collisionPositions = new List<Vector3>();
 		var collisionIndices = new List<int>();
@@ -176,7 +186,7 @@ class MeshLoader( BundleEntry file ) : ResourceLoader<Witcher3Mount>
 			collisionIndices.AddRange( triangles.Select( i => first + i ) );
 		}
 
-		if ( collisionIndices.Count >= 3 && !Witcher3Mount.Switch( "nocollision" ) )
+		if ( collisionIndices.Count >= 3 && decompose )
 		{
 			if ( Witcher3Mount.Switch( "meshcollision" ) )
 			{
@@ -446,8 +456,8 @@ static class MeshMaterials
 			}
 		}
 
-		// Shipped next to the generated shaders (docs\SHADERGEN_REGISTRY.md). The engine's mounted content first ("shaders/tw3_gen_registry.txt", Assets\shaders of the open project
-		// or of the mount), then the copy the csproj deploys beside the mount's own DLL (sbox\mount\witcher3\Assets\shaders\tw3_gen_registry.txt).
+		// Shipped next to the generated shaders (docs\SHADERGEN_REGISTRY.md). Check mounted content first ("shaders/tw3_gen_registry.txt"),
+		// then deployed copies on disk (guarding against empty Assembly.Location when the mount DLL is loaded from memory), then the embedded resource.
 		try
 		{
 			const string mounted = "shaders/tw3_gen_registry.txt";
@@ -465,15 +475,41 @@ static class MeshMaterials
 
 		try
 		{
-			var deployed = System.IO.Path.Combine( System.IO.Path.GetDirectoryName( typeof( MeshMaterials ).Assembly.Location )!, "Assets", "shaders", "tw3_gen_registry.txt" );
-			if ( File.Exists( deployed ) )
+			var candidates = new List<string>();
+			var assemblyLocation = typeof( MeshMaterials ).Assembly.Location;
+			if ( !string.IsNullOrEmpty( assemblyLocation ) && System.IO.Path.GetDirectoryName( assemblyLocation ) is { } assemblyDir )
+				candidates.Add( System.IO.Path.Combine( assemblyDir, "Assets", "shaders", "tw3_gen_registry.txt" ) );
+
+			candidates.Add( System.IO.Path.Combine( Environment.CurrentDirectory, "mounts", "Witcher3", "Assets", "shaders", "tw3_gen_registry.txt" ) );
+			candidates.Add( System.IO.Path.GetFullPath( System.IO.Path.Combine( AppContext.BaseDirectory, "..", "..", "mounts", "Witcher3", "Assets", "shaders", "tw3_gen_registry.txt" ) ) );
+
+			foreach ( var deployed in candidates )
 			{
-				Parse( File.ReadAllText( deployed ) );
-				Log.Info( $"witcher3: generated shader registry: {registry.Count} entries from {deployed}" );
+				if ( File.Exists( deployed ) )
+				{
+					Parse( File.ReadAllText( deployed ) );
+					Log.Info( $"witcher3: generated shader registry: {registry.Count} entries from {deployed}" );
+					return registry;
+				}
+			}
+		}
+		catch ( Exception ex )
+		{
+			WarnOnce( $"witcher3: generated shader registry: {ex.Message}" );
+		}
+
+		try
+		{
+			using var stream = typeof( MeshMaterials ).Assembly.GetManifestResourceStream( "tw3_gen_registry.txt" );
+			if ( stream is not null )
+			{
+				using var reader = new StreamReader( stream );
+				Parse( reader.ReadToEnd() );
+				Log.Info( $"witcher3: generated shader registry: {registry.Count} entries from embedded resource" );
 				return registry;
 			}
-			else
-				WarnOnce( $"witcher3: generated shader registry: no tw3_gen_registry.txt in mounted content or {deployed}; materials stay on tw3_standard" );
+
+			WarnOnce( "witcher3: generated shader registry: no tw3_gen_registry.txt in mounted content, deployed mount folder, or embedded resource; materials stay on tw3_standard" );
 		}
 		catch ( Exception ex )
 		{

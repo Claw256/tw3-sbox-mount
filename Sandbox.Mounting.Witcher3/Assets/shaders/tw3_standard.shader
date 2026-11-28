@@ -45,7 +45,9 @@ VS
 
 PS
 {
+	// S_ALPHA_TEST maps F_ALPHA_TEST into the PS preprocessor and switches on alphatest + AlphaToCoverageEnable in sbox_pixel.fxc.
 	// S_TRANSLUCENT switches on SRC_ALPHA blending and turns depth writes off (sbox_pixel.fxc); S_ADDITIVE_BLEND makes the destination factor ONE.
+	StaticCombo( S_ALPHA_TEST, F_ALPHA_TEST, Sys( ALL ) );
 	StaticCombo( S_TRANSLUCENT, F_TRANSLUCENT, Sys( ALL ) );
 	StaticCombo( S_ADDITIVE_BLEND, F_ADDITIVE_BLEND, Sys( ALL ) );
 
@@ -113,7 +115,7 @@ PS
 		float4 vColor = Tex2DS( g_tColor, g_sSampler0, i.vTextureCoords.xy );
 		float4 vNormal = Tex2DS( g_tNormal, g_sSampler0, i.vTextureCoords.xy );
 
-		#if ( F_ALPHA_TEST )
+		#if ( S_ALPHA_TEST )
 			clip( vColor.a - g_flAlphaCutoff );
 		#endif
 

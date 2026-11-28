@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <AssemblyName>witcher3</AssemblyName>
+    <AssemblyName>package.local.witcher3</AssemblyName>
     <RootNamespace>Sandbox.Mounting.Witcher3</RootNamespace>
     <VersionPrefix>0.1.0</VersionPrefix>
     <TargetFramework>net10.0</TargetFramework>
@@ -45,17 +45,23 @@
   <!-- Wwise strips Vorbis codebooks into a shared library (ww2ogg project, BSD-3-Clause); see CodebookLibrary.cs. -->
   <ItemGroup>
     <EmbeddedResource Include="..\Tw3.Core\Audio\packed_codebooks_aoTuV_603.bin" LogicalName="packed_codebooks_aoTuV_603.bin" />
+    <EmbeddedResource Include="Assets\shaders\tw3_gen_registry.txt" LogicalName="tw3_gen_registry.txt" />
+  </ItemGroup>
+
+  <!-- s&box mounts/ loader requires AssemblyMetadata("Ident", ...) on precompiled mount DLLs (Directory.LoadAssemblies). -->
+  <ItemGroup>
+    <AssemblyMetadata Include="Ident" Value="local.witcher3" />
   </ItemGroup>
 
   <Target Name="DeployToSbox" AfterTargets="Build" Condition="'$(DeployToSbox)' == 'true'">
     <PropertyGroup>
-      <MountDir>$(SboxDir)\mount\witcher3</MountDir>
+      <MountDir>$(SboxDir)\mounts\Witcher3</MountDir>
     </PropertyGroup>
     <ItemGroup>
       <MountAssets Include="$(MSBuildProjectDirectory)\Assets\**\*" />
     </ItemGroup>
     <MakeDir Directories="$(MountDir)" />
-    <Copy SourceFiles="$(OutputPath)witcher3.dll" DestinationFolder="$(MountDir)" />
+    <Copy SourceFiles="$(OutputPath)$(AssemblyName).dll" DestinationFolder="$(MountDir)" />
     <Copy SourceFiles="@(MountAssets)" DestinationFiles="@(MountAssets->'$(MountDir)\Assets\%(RecursiveDir)%(Filename)%(Extension)')" />
     <Message Importance="high" Text="Deployed witcher3 mount to $(MountDir)" />
   </Target>

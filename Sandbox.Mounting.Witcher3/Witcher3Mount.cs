@@ -102,12 +102,64 @@ public class Witcher3Mount : BaseGameMount
 
 	public CodebookLibrary Codebooks => _codebooks ?? throw new InvalidOperationException( "The Witcher 3 mount is not mounted" );
 
+	CollisionCache? _collisions;
+	bool _collisionsTried;
+	readonly object _collisionsLock = new();
+
+	/// <summary>
+	/// content0/collision.cache (docs\COLLISION_CACHE.md): opened on first use, from whichever loading thread asks first. Only the name and entry tables are read here
+	/// (13,363 entries); payloads are inflated per model by <see cref="CacheCollision"/>. Null when the file is missing or does not open (meshes then use convex decomposition).
+	/// </summary>
+	public CollisionCache? Collisions
+	{
+		get
+		{
+			lock ( _collisionsLock )
+			{
+				if ( _collisionsTried || _root is null )
+					return _collisions;
+
+				_collisionsTried = true;
+				try
+				{
+					var path = Path.Combine( Content0Dir, "collision.cache" );
+					if ( File.Exists( path ) )
+					{
+						_collisions = CollisionCache.Open( path );
+						Log.Info( $"collision.cache: {_collisions.Entries.Count} entries" );
+					}
+					else
+						Log.Warning( $"no collision.cache at {path}; meshes use convex decomposition" );
+				}
+				catch ( Exception ex )
+				{
+					Log.Warning( $"collision.cache did not open: {ex.Message}; meshes use convex decomposition" );
+				}
+
+				return _collisions;
+			}
+		}
+	}
+
 	protected override void Initialize( InitializeContext context )
 	{
 		if ( !context.IsAppInstalled( AppId ) )
 			return;
 
-		_root = context.GetAppDirectory( AppId );
+		var fs = context.GetFileSystem( AppId );
+		if ( fs is null )
+			return;
+
+		// BaseFileSystem.GetFullPath returns null when LocalFileSystem is wrapped in ReadOnlyFileSystem (s&box Nov 26 mount change);
+		// fall back to resolving the physical install root from a known file's FileStream.Name.
+		_root = fs.GetFullPath( "" );
+		if ( _root is null && fs.FileExists( "content/content0/texture.cache" ) )
+		{
+			using var stream = fs.OpenRead( "content/content0/texture.cache" );
+			if ( stream is FileStream fileStream )
+				_root = Path.GetFullPath( Path.Combine( Path.GetDirectoryName( fileStream.Name )!, "..", ".." ) );
+		}
+
 		if ( _root is null )
 			return;
 
@@ -215,6 +267,13 @@ public class Witcher3Mount : BaseGameMount
 		if ( !Switch( "noplace" ) )
 			WorldPlacement.Register( context, _index );
 
+		// SpeedTree trees as models (docs\SPEEDTREE.md).
+		if ( Has( groups, "mesh" ) )
+			SrtModels.Register( context, _index );
+		// Per-object foliage prefabs: debug only (124,816 GameObjects in White Orchard); the game draws foliage instanced from data/foliage.
+		if ( Has( groups, "mesh" ) && Switch( "foliageprefabs" ) )
+			FoliagePlacement.Register( context, _index );
+
 		// Character prefabs per entity template (docs\CHARACTERS.md); the "nochars" debug switch leaves them out.
 		if ( !Switch( "nochars" ) )
 			CharacterService.Register( context, _index );
@@ -237,6 +296,14 @@ public class Witcher3Mount : BaseGameMount
 		// NPC spawn candidates per world: mount://witcher3/data/npcs/<world>.json, decoded on first load (docs\NPCS.md).
 		if ( Has( groups, "data" ) )
 			NpcData.Register( context, _index );
+
+		// Placed light sources per world: mount://witcher3/data/lights/<world>.json, decoded on first load (docs\LIGHTS.md).
+		if ( Has( groups, "data" ) )
+			LightData.Register( context, _index );
+
+		// Foliage (trees) instances per world for the game's instanced renderer: mount://witcher3/data/foliage/<world>.json, decoded on first load (docs\SPEEDTREE.md).
+		if ( Has( groups, "data" ) )
+			FoliageData.Register( context, _index );
 
 		// Clip data per animation set: mount://witcher3/clips/<set>.clips, binary (docs\CLIPDATA.md).
 		if ( Has( groups, "anim" ) )
@@ -423,6 +490,12 @@ public class Witcher3Mount : BaseGameMount
 		_sounds = null;
 		_textures?.Dispose();
 		_textures = null;
+		lock ( _collisionsLock )
+		{
+			_collisions?.Dispose();
+			_collisions = null;
+			_collisionsTried = false;
+		}
 		_index?.Dispose();
 		_index = null;
 	}
