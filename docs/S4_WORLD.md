@@ -38,8 +38,9 @@ trailer: `u32 blobSize`, then the SpeedTree RT blob:
 
 Verified on all 546 (0 failures): blobSize equals the bytes after the u32 in every file, the signature and the bounds
 invariants hold everywhere, blob sizes 5,116..5,013,356 bytes. The bounds read is **assumed** (their values look like
-tree extents: largest 108 x 99 x 69 m). The rest of the blob is SpeedTree 7 geometry (branch rings, leaf cards, index
-runs at the end of the small files) and is open work: there is no mesh fallback, so trees need this decoder.
+tree extents: largest 108 x 99 x 69 m). The rest of the blob (strings, billboards, render states with texture names and vertex
+declarations, LODs, draw calls, vertices, indices) is decoded by `Formats/SrtGeometry.cs`: 546 of 546 files parse to the last
+byte (`Tw3.Tool srt-sweep`); layout and checks in [SPEEDTREE.md](SPEEDTREE.md).
 
 ## Vegetation brushes (.vbrush) — `Formats/W2World.cs` (`W2VegetationBrush`), `Tw3.Tool foliage-sweep`
 A CR2W `CVegetationBrush`: a list of `CVegetationBrushEntry` chunks (resource handle to a `.srt`, `size`, `sizeVar`,
@@ -96,9 +97,8 @@ Two mechanisms, both swept:
    `environment\water\global_ocean\` (4 .xbm, 2 .texarray incl. `surface_flow.texarray`).
 
 ## What an engine loader needs next
-- **Trees:** a SpeedTree 7 blob decoder (nodes, branch rings, leaf cards, indices, wind) — the only source of tree
-  geometry; until then, foliage cells can still place grass/props whose `.srt` geometry is decoded, or use bounds-based
-  stand-ins. Instance transform is translation (x,y,z), uniform scale, yaw from the cos/sin pair.
+- **Trees:** geometry is decoded offline (`SrtGeometry`, see SPEEDTREE.md); the mount Model loader is the next step
+  (textures come from `texture.cache` as `<srt folder>\<name>.dds`; leaf cards and wind are not reproduced yet). Instance transform is translation (x,y,z), uniform scale, yaw from the cos/sin pair.
 - **Grass:** `.flyr` grass instances (19 M) are too many to instance as meshes; use the world's grass masks
   (`CGrassOccurrenceMap`, per species, and the generic `prolog_village.grassmask`) plus the `.vbrush` per-texture-slot
   brushes to scatter near the camera.
@@ -109,6 +109,5 @@ Two mechanisms, both swept:
   decision once `minWaterHeight` is understood (do not render planes at -37 m in White Orchard).
 
 ## Open items
-Yaw sign of foliage instances; the SRT bounds read and the u32 after them (both plausible but unverified) and the whole
-SRT geometry payload; `minWaterHeight` meaning; the 200 `.flyr` file-name/gridbbox mismatches; curve interpolation
+Yaw sign of foliage instances; the SRT open items listed in SPEEDTREE.md (render-state flags, leaf-card expansion, wind); `minWaterHeight` meaning; the 200 `.flyr` file-name/gridbbox mismatches; curve interpolation
 semantics; the world `CGlobalLightingTrajectory` not swept across all 10 worlds (only dumped on prolog_village.w2w).

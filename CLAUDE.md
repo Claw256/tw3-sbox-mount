@@ -5,7 +5,7 @@ The plan with phases and status is at `C:\Users\Rexami\.claude\plans\i-want-to-c
 
 ## Paths
 - Mount source: this folder. Deploys to `D:\Games\Steam\steamapps\common\sbox\mount\witcher3\` on build (`DeployToSbox`).
-- Installed s&box (the build we compile against and test in): `D:\Games\Steam\steamapps\common\sbox\` (build 26.10.02 as of 2026-10-03; it was 26.09.29 until then, and the mount, the `tw3_standard` shader_c built on 26.09.29 and the texture/model sweeps all still worked after the update).
+- Installed s&box (the build we compile against and test in): `D:\Games\Steam\steamapps\common\sbox\` (build 26.11.10a as of 2026-11-13; it was 26.10.02 from 2026-10-03 and 26.09.29 before that, and the mount, the `tw3_standard` shader_c built on 26.09.29 and the texture/model sweeps all still worked after the 26.10.02 update).
 - s&box public source (API reference only, **newer than the install**): `C:\Users\Rexami\Documents\s&box projects\sbox-public\`.
 - Witcher 3 install: `D:\Games\Steam\steamapps\common\The Witcher 3\` (data in `content\content0\`).
 

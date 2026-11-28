@@ -86,3 +86,49 @@ Probe: a private copy of `Tw3.Tool` with a throwaway `helper-probe` command (not
 Conclusion: the data gives no flag that says these meshes are hidden in game, and no layer that is shown as visible architecture uses them as set dressing in a way that could be told apart. The rule rests on the editor paths and the grey/no-material primitives, so it is an inference, not a verified render flag. Rule implemented in `WorldPlacement.IsEditorHelper` (`WorldPlacementLoader.cs`): skip sector type-1 rows whose mesh starts with `engine/meshes/editor/`, ends with `/blockout_box.w2mesh`, or contains `interior_window_distance_block`; counted as `skipped: editor/blockout helper mesh`; switch `keephelpers` keeps them.
 Counts removed for prolog_village: 294 (163 + 128 + 3). Type-2 twins were already skipped and the layer-component window rows were already skipped as sector duplicates, so neither adds to the count.
 If a rendered visual later turns out to be a blockout (for example a placeholder that should be seen), check it with `keephelpers` and narrow the rule to that layer.
+
+---
+# Instancing (2026-11-13): repeated static meshes drawn instanced by the game
+
+Live baseline (2026-10-19, TESTING.md): `tw3_place_spawn levels/prolog_village 150` = 12 tile prefabs, 9,481 objects, one GameObject + ModelRenderer each, 22.5 s spawn, 5,189 draw calls.
+
+## Measured offline (`Tw3.Tool place-instancing prolog_village 4`, 1 s, verified by running code)
+The table is the mount's own (`WorldPlacementWorld`, moved to Tw3.Core so the tool, the prefabs and the instance data share it), default switches:
+- 17,340 objects placed, 14 outside the terrain square, 17,326 in 64 non-empty tiles (grid 16 x 16, tile 125 m, corner (-1000, -1000)). Skipped: 10,050 type-2 twins, 2,329 decals, 248 particles, 1,283 layer components duplicating a sector row, 544 exact duplicates, 516 editor/blockout helpers, 111 helper volumes, 62 entity proxies, 18 bone-attached.
+- Sources of the tile objects: sector type 1 13,969, type 7 575, template components 2,353, layer components 429. Shadow proxies 148 (all in meshes placed once or a few times).
+- Sharing: 1,564 distinct meshes; 526 are placed once, 1,038 are shared (16,800 objects). Objects per mesh: 1 = 526 meshes; 2-3 = 289 meshes / 702 objects; 4-7 = 269 / 1,401; 8-15 = 234 / 2,470; 16-31 = 119 / 2,522; 32-63 = 75 / 3,432; 64-127 = 39 / 3,268; 128+ = 13 / 3,005 (largest 498, median 3).
+- Transforms (`PlacementTransform.ToEngine`): 14,067 plain (position + rotation + one scale, the three axis lengths within 0.1 %), **3,220 non-uniform scale** (max/min axis ratio median 1.22), 0 mirrored, 39 sheared.
+- The 12 tiles `tw3_place_spawn ... 150` clones: **8,763 objects** with today's rules (the 2026-10-19 live count was 9,481; the difference is not explained by a run, most likely filters added since then: helpers, proxies, duplicates), 1,024 meshes, 6,917 plain, 1,818 non-uniform, 28 sheared.
+- 60 of the candidate meshes are skinned (kept as prefabs); 0 headers failed to parse.
+
+Split by threshold N (instanced = tile object with a plain transform whose mesh has >= N such objects in the world, header parses, not skinned):
+
+| N | instanced meshes | instanced objects (all tiles) | prefab objects left (all tiles) | 150 m tiles: instanced / meshes / prefab left |
+|---|---|---|---|---|
+| 1 | 1,400 | 13,878 | 3,448 | 6,791 / 888 / 1,972 |
+| 2 | 912 | 13,390 | 3,936 | 6,566 / 663 / 2,197 |
+| **4** | **653** | **12,753** | **4,573** | **6,248 / 499 / 2,515** |
+| 8 | 426 | 11,569 | 5,757 | 5,636 / 336 / 3,127 |
+| 16 | 210 | 9,317 | 8,009 | 4,503 / 172 / 4,260 |
+| 64 | 32 | 3,905 | 13,421 | 1,584 / 30 / 7,179 |
+
+**Split rule (default N = 4, mount switch `placeinstmin=N`):** a tile object goes instanced when its mesh has at least 4 plain-transform objects in the world's tiles, the mesh header parses and it is not skinned, and its own transform is plain. Everything else (outside objects, non-uniform/mirrored/sheared, rare meshes, skinned) stays a prefab child. In the 150 m village tiles this moves 6,248 of 8,763 objects (71 %) out of the prefabs and leaves 2,515 GameObjects; the instanced objects become at most one draw per (model, LOD, material) per visible run of 64 m cells. Below 4 the gain per mesh is small (a judgement, not measured: an instanced batch of 2 or 3 still costs a draw per material and loses per-object culling). Non-uniform scale is the largest exclusion (3,220): an engine `Transform` carries a per-axis scale, but what the instanced path does with it is not verified, so they stay prefabs until a live check; then the stride could carry three scales.
+Export with N = 4: 12,753 instances of 653 models in 272 cells, 940 KB, 38 ms; 587 models (11,267 instances) have a collision.cache entry; LODs per model 1: 261, 2: 291, 3: 95, 4: 6. Round trip: the axes rebuilt from (quaternion, scale) match the RED matrix rows to 3.7e-4 of the scale, positions to 3.4e-5 m.
+
+## Data: `mount://witcher3/data/placement/<world>.json` (and `data/placement/index.json`)
+Text, `DeveloperOnly`, built on first load from the same `WorldPlacementSet` as the tile prefabs (so an object is in exactly one of them when the split is on). Schema (version 1): `world`, `source`, `units`, `stride` (9), `minInstances`, `cellSize` (64 m in inches), `prefabsExclude` (true only with the mount switch `placeinstanced`), `models[]` { `path` (`<mesh>.w2mesh.vmdl`), `min`/`max` (mesh box, engine inches), `radius`, `collision` (collision.cache has a mesh entry), `shadowOnly` (merged shadow proxy), `instances`, `lods` (start distance per engine LOD in inches: the mesh's renderLODs value for each RED LOD the mount builds, `MeshLods.Levels`, the values MeshLoader passes to `WithLodDistance`) }, `cells[]` { `name` (`tile_R_x_C_c<x>_<y>`), `row`, `col`, `count`, `min`/`max` (world box of the instances), `i` (flat [model, x, y, z, qx, qy, qz, qw, scale]) }. The transform is exactly `WorldPlacement.ToEngine` (now `PlacementTransform.ToEngine` in Tw3.Core).
+
+## Mount switches (%TEMP%\tw3_groups.txt)
+- `placeinstanced`: the tile prefabs leave the instanced objects out (root name gains "N instanced"; the stats prefab gets an "instancing: ..." line) and the data says `prefabsExclude: true`. **Default off: prefabs unchanged until verified live.**
+- `placeinstmin=N`: threshold (default 4).
+
+## Game (`thewitcher3\Code`)
+- `Tw3InstanceField` (new, `Tw3Instancing.cs`): the runtime extracted from `Tw3Foliage` (cell streaming, budgeted model loads, (model, LOD) batches published as immutable arrays to a `SceneCustomObject` that calls `Graphics.DrawModelInstanced` on render threads, frustum culling per cell, shadow passes, pooled static `ModelCollider`s near the player). Shadow-only batches draw in shadow passes only; a collider is made when the data says collision and the loaded model has physics parts. `Tw3Foliage` now uses it (behaviour unchanged apart from that collider condition).
+- `Tw3PlacementInstances` (new): draws `data/placement/<world>.json` (draw radius 800 m, objects with a scaled radius under 1.5 m to 250 m, LOD by camera distance against `lods`). Mode `auto` draws only when `prefabsExclude` is true, so nothing is drawn twice. Console `tw3_place_inst on|off|auto|stats|radius|lod|shadows|cull|collision`. Added to every playing scene by `Tw3PlacementInstancesSystem`.
+- `Tw3WorldLoader` (design check by reading code against the mount): stats grid line, tile prefab names and terrain model paths match the mount's registration and the live probes. Fixed: `outside.prefab` was never loaded (14 objects in White Orchard), terrain colliders are now `Static`, a grid cell without a terrain tile is skipped quietly. It stays the owner of terrain and non-instanced prefabs.
+
+## To verify live (nothing of this has run in the engine)
+1. Deploy the mount with `placeinstanced` in the switch file; `tw3_place_spawn levels/prolog_village 150`: expect about 2,515 objects (prefab root names show "N instanced"), spawn time and draw calls against the baseline.
+2. Play the game scene: `tw3_place_inst stats` (12,753 instances, 653 models), meshes sit where the prefab copies were (spawn once with and once without the switch, compare screenshots), LOD switching, shadows, colliders near the player (walk into a fence or cart), frame time.
+3. Without the switch: `tw3_place_inst` must report "not drawing" (auto), `on` must show doubled geometry (z-fighting) only.
+4. Whether `DrawModelInstanced` honours a non-uniform `Transform.Scale` (would add 3,220 objects) and whether the instanced path takes the model's LOD 0 when given `lodLevel` 0 for every mesh.
