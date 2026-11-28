@@ -17,6 +17,12 @@ var content0 = @"D:\Games\Steam\steamapps\common\The Witcher 3\content\content0"
 
 // Tw3.Tool tex-sweep                  - inflate every texture in texture.cache
 // Tw3.Tool tex-png <name> <out.png>   - decode the first texture whose path contains <name>
+if ( command == "ccache-info" ) return CollisionCacheProbe.Info( args.Length > 1 ? args[1] : "", args.Length > 2 ? int.Parse( args[2] ) : 5 );
+if ( command == "ccache-sweep" ) return CollisionCacheProbe.Sweep();
+if ( command == "ccache-bounds" ) return CollisionCacheProbe.Bounds( args.Length > 1 ? args[1] : "", args.Length > 2 ? int.Parse( args[2] ) : int.MaxValue );
+if ( command == "ccache-capsules" ) return CollisionCacheProbe.Capsules( args.Length > 1 ? int.Parse( args[1] ) : 15 );
+if ( command == "ccache-world" ) return CollisionCacheProbe.World( args[1] );
+if ( command == "ccache-obj" ) return CollisionCacheProbe.Obj( args[1], args[2] );
 if ( command == "tex-sweep" ) return TextureDebug.Sweep( Path.Combine( content0, "texture.cache" ) );
 if ( command == "tex-png" ) return TextureDebug.DumpPng( Path.Combine( content0, "texture.cache" ), args[1], args[2] );
 
@@ -59,6 +65,7 @@ if ( command == "const-trace" ) return ShaderAlphaProbe.ConstTraceRun( args[1], 
 if ( command == "const-probe" ) return ShaderAlphaProbe.ConstProbeRun( args[1], args.Length > 2 ? args[2] : null );
 if ( command == "light-ref-verify" ) return LightingVerify.Run( args.Length > 1 ? int.Parse( args[1] ) : 24, args.Length > 2 ? args[2] : "6650410c" );
 if ( command == "light-ir" ) return LightingIr.ListCommand( args[1], args.Length > 2 ? args[2] : null );
+if ( command == "light-survey" || command == "light-export" ) return LightProbe.Run( args );
 if ( command == "shader-gen-selftest" ) return ShaderGenSelfTest.Run( args );
 if ( command == "shader-paths" ) return ShaderPathsProbe.Run( args.Length > 1 ? args[1] : "" );
 if ( command == "shader-mask-flags" ) return ShaderPathsProbe.MaskFlags();
@@ -143,9 +150,11 @@ if ( command == "mesh-png" ) return MeshView.Png( args[1], args[2] );
 if ( command == "mesh-obj" ) return MeshView.Obj( args[1], args[2] );
 if ( command == "cr2w-dump" ) return Cr2wDebug.Dump( args[1] );
 if ( command.StartsWith( "world-" ) ) return WorldProbe.Run( args );
+if ( command.StartsWith( "sky-" ) ) return SkyProbe.Run( args );
 if ( command.StartsWith( "entity-" ) ) return EntityProbe.Run( args );
 if ( command.StartsWith( "npc-" ) ) return NpcProbe.Run( args );
 if ( command.StartsWith( "foliage-" ) || command.StartsWith( "srt-" ) ) return FoliageProbe.Run( args );
+if ( command == "place-instancing" ) return PlacementInstancingProbe.Run( args );
 if ( command.StartsWith( "env-" ) ) return EnvProbe.Run( args );
 if ( command.StartsWith( "envx-" ) ) return EnvExportProbe.Run( args );
 if ( command.StartsWith( "water-" ) ) return WaterProbe.Run( args );

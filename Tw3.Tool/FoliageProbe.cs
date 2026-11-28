@@ -15,7 +15,12 @@ static class FoliageProbe
 		switch ( args[0] )
 		{
 			case "foliage-sweep": return Sweep();
-			case "srt-sweep": return SrtSweep();
+			case "srt-sweep": return SrtProbe.Sweep();
+			case "srt-sweep-header": return SrtSweep();
+			case "srt-mesh": return SrtProbe.Mesh( args );
+			case "srt-build-sweep": return TreeProbe.BuildSweep( args );
+			case "foliage-world": return TreeProbe.World( args );
+			case "foliage-export": return TreeProbe.Export( args );
 			default: Console.Error.WriteLine( $"unknown foliage command {args[0]}" ); return 2;
 		}
 	}
