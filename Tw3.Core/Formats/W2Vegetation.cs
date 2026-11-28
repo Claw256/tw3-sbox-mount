@@ -8,8 +8,8 @@ namespace Tw3.Formats;
 /// A SpeedTree tree resource (.srt): a CR2W file whose single chunk is a CSRTBaseTree with no properties.
 /// Everything is in the chunk trailer: <c>u32 blobSize</c>, then <c>blobSize</c> bytes of SpeedTree RT data.
 /// The blob starts with a 20-byte nul-padded version string ("SRT 07.0.0"), then the tree bounds as two
-/// float3 (min, max), then a u32 whose meaning is not established (1 in every file of the sweep).
-/// The rest of the blob (nodes, geometry, wind) is not decoded.
+/// float3 (min, max), then a u32 that is 1 in every file (read as the SpeedTree "LOD enabled" flag by
+/// <see cref="SrtGeometry"/>, which decodes the rest of the blob: strings, billboards, render states, LODs, draw calls, vertices).
 /// Verified by sweep over all 546 .srt (Tw3.Tool foliage srt-sweep): blobSize equals the bytes left after
 /// the u32 in every file, the signature is "SRT 07.0.0" in every file, the bounds are finite and
 /// min &lt;= max in every component in every file. The reading of the six floats as a bounding box is
@@ -24,7 +24,7 @@ public sealed class SrtTree
 	public (float X, float Y, float Z) BoundsMin { get; }
 	/// <summary>Largest corner of the tree bounds.</summary>
 	public (float X, float Y, float Z) BoundsMax { get; }
-	/// <summary>The u32 after the bounds; meaning unknown (1 in all 546 files).</summary>
+	/// <summary>The u32 after the bounds (1 in all 546 files; the LOD-enabled flag, see <see cref="SrtGeometry.LodEnabled"/>).</summary>
 	public uint TrailerWord { get; }
 	/// <summary>Offset of the SpeedTree blob inside <see cref="Cr2wFile.Data"/> (right after the u32 size).</summary>
 	public int BlobOffset { get; }
@@ -40,6 +40,9 @@ public sealed class SrtTree
 		BlobOffset = blobOffset;
 		BlobSize = blobSize;
 	}
+
+	/// <summary>Decodes the geometry and materials of the blob (see <see cref="SrtGeometry"/>).</summary>
+	public SrtGeometry ReadGeometry() => SrtGeometry.Parse( this );
 
 	/// <summary>Width (X), depth (Y) and height (Z) of the tree bounds.</summary>
 	public (float X, float Y, float Z) Extent => (BoundsMax.X - BoundsMin.X, BoundsMax.Y - BoundsMin.Y, BoundsMax.Z - BoundsMin.Z);
