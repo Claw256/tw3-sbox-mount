@@ -231,8 +231,14 @@ public class Witcher3Mount : BaseGameMount
 
 		Log.Info( $"Registered textures: {flat} 2D, {cubes} cube, {arrays} array from texture.cache ({skipped} unsupported), {inline} inline .xbm" );
 
+		if ( Has( groups, "tex" ) )
+			SwfLoader.Register( context, this );
+
 		if ( Has( groups, "snd" ) )
+		{
 			RegisterSounds( context );
+			SpeechLoader.Register( context, Content0Dir );
+		}
 
 		// Static meshes: one lazy Model loader per .w2mesh (skinned and position-only meshes register too and fail when loaded).
 		var meshes = 0;
@@ -563,6 +569,8 @@ public class Witcher3Mount : BaseGameMount
 
 		_rigs = null;
 		NativeAnimLoader.ClearCaches();
+		SpeechLoader.Shutdown();
+		SwfLoader.Shutdown();
 		_worldFiles = null;
 		_terrains.Clear();
 		_groundArrays.Clear();
@@ -594,11 +602,15 @@ class WemLoader( SoundCacheEntry entry, int offset, int size ) : ResourceLoader<
 	{
 		Witcher3Mount.Trace( "snd", Path );
 		var wem = Host.Sounds.Read( entry, offset, size );
+		return DecodeWem( Path, entry.Name, wem, Host );
+	}
 
+	internal static SoundFile DecodeWem( string resourcePath, string debugName, byte[] wem, Witcher3Mount host )
+	{
 		if ( WwiseVorbis.IsWwiseVorbis( wem ) )
 		{
-			var ogg = WwiseVorbis.ToOgg( wem, Host.Codebooks, out var info );
-			return SoundFile.FromOgg( Path, ogg, new SoundFile.LoadOptions { LoopStart = info.LoopStart ?? -1, LoopEnd = info.LoopEnd ?? 0 } );
+			var ogg = WwiseVorbis.ToOgg( wem, host.Codebooks, out var info );
+			return SoundFile.FromOgg( resourcePath, ogg, new SoundFile.LoadOptions { LoopStart = info.LoopStart ?? -1, LoopEnd = info.LoopEnd ?? 0 } );
 		}
 
 		// Opus and PTADPCM are decoded here to PCM. Soundbanks hold some Opus files as short "prefetch" heads
@@ -614,7 +626,7 @@ class WemLoader( SoundCacheEntry entry, int offset, int size ) : ResourceLoader<
 			var samples = Downmix.ToStereo( pcm.Samples, pcm.Channels );
 			var channels = pcm.Channels == 1 ? 1 : 2;
 
-			return SoundFile.FromPcm( Path, System.Runtime.InteropServices.MemoryMarshal.AsBytes( samples.AsSpan() ), new SoundFile.PcmOptions
+			return SoundFile.FromPcm( resourcePath, System.Runtime.InteropServices.MemoryMarshal.AsBytes( samples.AsSpan() ), new SoundFile.PcmOptions
 			{
 				Channels = channels,
 				Rate = (uint)pcm.SampleRate,
@@ -625,7 +637,7 @@ class WemLoader( SoundCacheEntry entry, int offset, int size ) : ResourceLoader<
 		}
 
 		var tag = wem.Length >= 0x16 ? System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian( wem.AsSpan( 0x14 ) ) : 0;
-		throw new NotSupportedException( $"{entry.Name}: audio codec 0x{tag:X4} isn't supported yet" );
+		throw new NotSupportedException( $"{debugName}: audio codec 0x{tag:X4} isn't supported yet" );
 	}
 }
 

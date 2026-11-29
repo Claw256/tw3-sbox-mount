@@ -19,6 +19,26 @@ public sealed class RuntimeShaderBridge : IDisposable
 	public const string FallbackPbrGraph = @"engine\materials\graphs\pbr_std.w2mg";
 	public const uint FallbackPbrTag = 0x25u;
 
+	/// <summary>
+	/// Maximum generated HLSL line count allowed for non-exempt (non-sky / non-terrain / non-water) graphs before
+	/// skipping cold compilation to prevent <c>vfx_vulkan.dll</c> combo-explosion stalls during streaming.
+	/// </summary>
+	const int MaxNonExemptHlslLines = 250;
+
+	/// <summary>
+	/// Character detail-dissolve variants (e.g. <c>fx/shaders/characters/pbr_std_tint_mask_det_dissolve.w2mg</c>) emit
+	/// 187+ line / 10.6 KB shaders with 5 textures, 12 material uniforms, 61 temporaries, and 4 static combos whose
+	/// cold compilation stalls <c>vfx_vulkan.dll</c>. Redirect them directly to the already-compiled fallback PBR graph.
+	/// </summary>
+	static bool ShouldRedirectToFallbackPbr( string normGraphPath ) =>
+		normGraphPath.Contains( "_det_dissolve", StringComparison.OrdinalIgnoreCase )
+		|| normGraphPath.Contains( "pbr_std_tint_mask_det_dissolve", StringComparison.OrdinalIgnoreCase );
+
+	static bool IsExemptFromLineCap( string graphPath ) =>
+		graphPath.Contains( "sky_layered", StringComparison.OrdinalIgnoreCase )
+		|| graphPath.Contains( "terrain_material", StringComparison.OrdinalIgnoreCase )
+		|| graphPath.Contains( "water", StringComparison.OrdinalIgnoreCase );
+
 	readonly Witcher3Mount _mount;
 	readonly object _cacheLock = new();
 
@@ -49,6 +69,9 @@ public sealed class RuntimeShaderBridge : IDisposable
 			return 0;
 
 		var norm = NormPath( graphPath );
+		if ( ShouldRedirectToFallbackPbr( norm ) )
+			return FallbackPbrTag;
+
 		if ( !_recsByGraph.TryGetValue( norm, out var recs ) )
 			return 0;
 
@@ -80,6 +103,9 @@ public sealed class RuntimeShaderBridge : IDisposable
 			return Task.FromResult<Shader?>( null );
 
 		var norm = NormPath( graphPath );
+		if ( ShouldRedirectToFallbackPbr( norm ) )
+			return GetFallbackPbrShaderAsync();
+
 		if ( !_recByGraphTag.TryGetValue( (norm, tag), out var rec ) || !_recsByGraph.TryGetValue( norm, out var recs ) )
 			return Task.FromResult<Shader?>( null );
 
@@ -149,7 +175,28 @@ public sealed class RuntimeShaderBridge : IDisposable
 			return null;
 		}
 
+		if ( !IsExemptFromLineCap( graphPath ) )
+		{
+			var lineCount = CountLines( hlsl );
+			if ( lineCount > MaxNonExemptHlslLines )
+			{
+				Log.Warning( $"ShaderGen skipped oversized shader {graphPath} (0x{tag:X}): {lineCount} lines > {MaxNonExemptHlslLines} (avoiding vfx_vulkan.dll cold-compile stall)" );
+				return null;
+			}
+		}
+
 		return hlsl;
+	}
+
+	static int CountLines( string text )
+	{
+		var lines = 1;
+		foreach ( var ch in text )
+		{
+			if ( ch == '\n' )
+				lines++;
+		}
+		return lines;
 	}
 
 	bool EnsureCacheLoaded()
