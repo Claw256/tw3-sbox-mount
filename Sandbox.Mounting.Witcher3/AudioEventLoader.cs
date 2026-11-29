@@ -1,6 +1,5 @@
 using System.Globalization;
 using System.Text;
-using System.Text.RegularExpressions;
 using Tw3.Archive;
 using Tw3.Audio;
 
@@ -8,7 +7,7 @@ namespace Sandbox.Mounting.Witcher3;
 
 /// <summary>
 /// Lazily parses Wwise <c>HIRC</c>/<c>STID</c> tables across every <c>.bnk</c> in <c>soundspc.cache</c>,
-/// matches event names from bundle CSV/XML metadata via Wwise FNV-1 hashing, and exposes:
+/// matches event names from bundle CSV/XML metadata and loose WitcherScript (<c>.ws</c>) files via Wwise FNV-1 hashing, and exposes:
 /// <list type="bullet">
 ///   <item><c>mount://witcher3/data/audio/banks.json</c> — soundbank summaries (<c>bankId</c>, <c>name</c>, counts)</item>
 ///   <item><c>mount://witcher3/data/audio/events.json</c> — compact event-to-<c>.wem</c> resolution map</item>
@@ -18,7 +17,6 @@ namespace Sandbox.Mounting.Witcher3;
 static class AudioEventLoader
 {
 	static readonly Sandbox.Diagnostics.Logger Log = new( "witcher3" );
-	static readonly Regex TokenRegex = new( @"[A-Za-z][A-Za-z0-9_]{2,80}", RegexOptions.Compiled );
 
 	static readonly object Lock = new();
 	static Witcher3Mount? _mount;
@@ -68,7 +66,7 @@ static class AudioEventLoader
 
 			var mount = _mount ?? throw new InvalidOperationException( "AudioEventLoader is not registered" );
 			var index = WwiseHirc.ParseAll( mount.Sounds );
-			var names = MatchEventNamesFromMetadata( mount.Index, index );
+			var names = MatchEventNamesFromMetadata( mount.Index, mount.InstallRoot, index );
 
 			_index = index;
 			_eventNames = names;
@@ -136,7 +134,109 @@ static class AudioEventLoader
 		return paths.ToArray();
 	}
 
-	static Dictionary<uint, string> MatchEventNamesFromMetadata( BundleIndex bundles, WwiseBankIndex wwise )
+	const uint Fnv1OffsetBasis = 2166136261u;
+	const uint Fnv1Prime = 16777619u;
+
+	static uint HashSpanFnv1( ReadOnlySpan<char> span )
+	{
+		var hash = Fnv1OffsetBasis;
+		for ( var i = 0; i < span.Length; i++ )
+		{
+			var c = span[i];
+			if ( c is >= 'A' and <= 'Z' )
+				c = (char)(c + ('a' - 'A'));
+
+			hash *= Fnv1Prime;
+			hash ^= (byte)c;
+		}
+
+		return hash;
+	}
+
+	static bool IsTokenStart( char c ) => (c is >= 'A' and <= 'Z') || (c is >= 'a' and <= 'z');
+
+	static bool IsTokenChar( char c ) =>
+		(c is >= 'A' and <= 'Z') || (c is >= 'a' and <= 'z') || (c is >= '0' and <= '9') || c == '_';
+
+	static void ScanIdentifierTokens( ReadOnlySpan<char> text, WwiseBankIndex wwise, Dictionary<uint, string> matched )
+	{
+		var i = 0;
+		while ( i < text.Length )
+		{
+			if ( !IsTokenStart( text[i] ) )
+			{
+				i++;
+				continue;
+			}
+
+			var start = i;
+			i++;
+			while ( i < text.Length && IsTokenChar( text[i] ) )
+				i++;
+
+			var len = i - start;
+			if ( len is < 3 or > 80 )
+				continue;
+
+			var span = text.Slice( start, len );
+			var hash = HashSpanFnv1( span );
+			if ( wwise.EventsById.ContainsKey( hash ) && !matched.ContainsKey( hash ) )
+			{
+				var token = span.ToString();
+				matched.TryAdd( WwiseHirc.HashEventName( token ), token );
+			}
+		}
+	}
+
+	static void ScanQuotedStrings( ReadOnlySpan<char> text, WwiseBankIndex wwise, Dictionary<uint, string> matched )
+	{
+		var i = 0;
+		while ( i < text.Length )
+		{
+			var quote = text[i];
+			if ( quote != '"' && quote != '\'' )
+			{
+				i++;
+				continue;
+			}
+
+			var start = ++i;
+			while ( i < text.Length && text[i] != quote && text[i] != '\n' && text[i] != '\r' )
+			{
+				if ( text[i] == '\\' && i + 1 < text.Length )
+					i += 2;
+				else
+					i++;
+			}
+
+			var len = i - start;
+			if ( i < text.Length && text[i] == quote )
+				i++;
+
+			if ( len is < 3 or > 80 )
+				continue;
+
+			var inside = text.Slice( start, len );
+			var valid = IsTokenStart( inside[0] ) || inside[0] == '_';
+			for ( var k = 1; valid && k < inside.Length; k++ )
+			{
+				if ( !IsTokenChar( inside[k] ) )
+					valid = false;
+			}
+
+			if ( !valid )
+				continue;
+
+			var hash = HashSpanFnv1( inside );
+			if ( wwise.EventsById.ContainsKey( hash ) && !matched.ContainsKey( hash ) )
+			{
+				var token = inside.ToString();
+				matched.TryAdd( WwiseHirc.HashEventName( token ), token );
+			}
+		}
+	}
+
+	static Dictionary<uint, string> MatchEventNamesFromMetadata( BundleIndex bundles, string? installRoot, WwiseBankIndex wwise )
 	{
 		var matched = new Dictionary<uint, string>();
 		if ( wwise.EventsById.Count == 0 )
@@ -158,12 +258,34 @@ static class AudioEventLoader
 			}
 
 			var text = Encoding.UTF8.GetString( raw );
-			foreach ( Match match in TokenRegex.Matches( text ) )
+			ScanIdentifierTokens( text, wwise, matched );
+		}
+
+		// Scan loose WitcherScript (.ws) files for quoted event names (SoundEvent / PlaySound / MusicEvent / string literals).
+		if ( !string.IsNullOrEmpty( installRoot ) )
+		{
+			var scriptsDir = System.IO.Path.Combine( installRoot, "content", "content0", "scripts" );
+			if ( System.IO.Directory.Exists( scriptsDir ) )
 			{
-				var token = match.Value;
-				var hash = WwiseHirc.HashEventName( token );
-				if ( wwise.EventsById.ContainsKey( hash ) )
-					matched.TryAdd( hash, token );
+				try
+				{
+					foreach ( var file in System.IO.Directory.EnumerateFiles( scriptsDir, "*.ws", SearchOption.AllDirectories ) )
+					{
+						try
+						{
+							var text = File.ReadAllText( file );
+							ScanQuotedStrings( text, wwise, matched );
+						}
+						catch ( Exception )
+						{
+							// Skip unreadable script files.
+						}
+					}
+				}
+				catch ( Exception ex )
+				{
+					Log.Warning( $"witcher3: failed to scan WitcherScript (.ws) event names under '{scriptsDir}': {ex.Message}" );
+				}
 			}
 		}
 
