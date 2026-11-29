@@ -79,9 +79,19 @@ sealed class WorldPlacementSet( string folder, BundleEntry worldEntry, int regis
 
 	readonly object _lock = new();
 	readonly Dictionary<string, Model?> _models = new( StringComparer.OrdinalIgnoreCase );
+	readonly Dictionary<string, bool> _flowWaterMeshes = new( StringComparer.OrdinalIgnoreCase );
 	WorldPlacementWorld? _world;
 	PlacementInstanceSet? _instances;
 	public List<string> Report { get; } = new();
+
+	/// <summary>True when the mesh uses <c>fx/environment/rivers/water_shader_flow.w2mg</c> (e.g. <c>prolog_river.w2mesh</c>), skipped from generic opaque placement so it does not z-fight with the Z=0 water surface.</summary>
+	public bool IsFlowWaterMesh( Witcher3Mount host, string mesh )
+	{
+		if ( _flowWaterMeshes.TryGetValue( mesh, out var cached ) )
+			return cached;
+
+		return _flowWaterMeshes[mesh] = MeshMaterials.IsFlowWaterMesh( host, mesh );
+	}
 
 	public float CornerX => _world?.CornerX ?? 0;
 	public float CornerY => _world?.CornerY ?? 0;
@@ -240,6 +250,9 @@ class PlacementPrefabLoader( WorldPlacementSet set, int row, int col ) : Resourc
 			var root = new GameObject( true, "tw3_place" );
 			foreach ( var placed in objects )
 			{
+				if ( set.IsFlowWaterMesh( Host, placed.Mesh ) )
+					continue;
+
 				if ( instances is not null && instances.IsInstanced( placed ) )
 				{
 					instanced++;

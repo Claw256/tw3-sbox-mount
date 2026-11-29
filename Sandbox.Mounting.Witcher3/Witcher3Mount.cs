@@ -1,6 +1,7 @@
 ﻿using Tw3.Archive;
 using Tw3.Audio;
 using Tw3.Formats;
+using Tw3.ShaderGen;
 
 namespace Sandbox.Mounting.Witcher3;
 
@@ -17,15 +18,28 @@ public class Witcher3Mount : BaseGameMount
 
 	public override long? SteamAppId => AppId;
 
+	static Witcher3Mount? _activeInstance;
+
 	string? _root;
 	BundleIndex? _index;
 	TextureCache? _textures;
 	SoundCache? _sounds;
 	CodebookLibrary? _codebooks;
+	RuntimeShaderCache? _shaders;
+	RuntimeShaderBridge? _shaderBridge;
+
+	/// <summary>Physical install directory of The Witcher 3, or null if not initialized.</summary>
+	public string? InstallRoot => _root;
 
 	public BundleIndex Index => _index ?? throw new InvalidOperationException( "The Witcher 3 mount is not mounted" );
 	public TextureCache Textures => _textures ?? throw new InvalidOperationException( "The Witcher 3 mount is not mounted" );
 	public SoundCache Sounds => _sounds ?? throw new InvalidOperationException( "The Witcher 3 mount is not mounted" );
+
+	/// <summary>Runtime shader compiler and local <c>.shader_c</c> cache manager.</summary>
+	public RuntimeShaderCache Shaders => _shaders ??= new RuntimeShaderCache();
+
+	/// <summary>Lazy DXIL shader cache + in-process <c>ShaderGenerator</c> bridge.</summary>
+	public RuntimeShaderBridge ShaderBridge => _shaderBridge ??= new RuntimeShaderBridge( this );
 	RigLibrary? _rigs;
 
 	/// <summary>Every .w2rig, parsed on first use (417 small files), for the skeletons of skinned meshes.</summary>
@@ -305,10 +319,22 @@ public class Witcher3Mount : BaseGameMount
 		if ( Has( groups, "data" ) )
 			FoliageData.Register( context, _index );
 
+		// Grass instances per world from .flyr cells: mount://witcher3/data/grass/<world>.json, decoded on first load.
+		if ( Has( groups, "data" ) )
+			GrassData.Register( context, _index );
+
+		// Water plane / local water shapes per world: mount://witcher3/data/water/<world>.json, decoded on first load.
+		if ( Has( groups, "data" ) )
+			WaterData.Register( context, _index );
+
+		// Runtime-compiled water, sky, and cloud materials: mount://witcher3/materials/water/*, mount://witcher3/materials/sky/*.
+		SkyMaterialData.Register( context );
+
 		// Clip data per animation set: mount://witcher3/clips/<set>.clips, binary (docs\CLIPDATA.md).
 		if ( Has( groups, "anim" ) )
 			ClipDataLoader.Register( context, _index );
 
+		_activeInstance = this;
 		IsMounted = true;
 		return Task.CompletedTask;
 	}
@@ -338,8 +364,47 @@ public class Witcher3Mount : BaseGameMount
 
 	static bool _trace;
 
-	/// <summary>A debug switch from %TEMP%	w3_groups.txt (crash bisect: "stockshader", "onelod", "notex").</summary>
-	internal static bool Switch( string name ) => _switches?.Contains( name ) == true;
+	/// <summary>Console variable controlling instanced rendering for repeated world placement props (1 = instanced, 0 = individual GameObjects).</summary>
+	[ConVar( "witcher3_placeinstanced", Help = "Use instanced rendering for repeated world placement props (1 = instanced, 0 = individual GameObjects)." )]
+	public static bool PlaceInstanced { get; set; } = true;
+
+	/// <summary>Console variable enabling resource load tracing to <c>%TEMP%\tw3_loads.txt</c>.</summary>
+	[ConVar( "witcher3_trace", Help = "Log every Witcher 3 resource load to %TEMP%\\tw3_loads.txt." )]
+	public static bool TraceLoads { get; set; } = false;
+
+	/// <summary>Prints Witcher 3 mount status, cache counts, active switches, and DXC disassembler availability.</summary>
+	[ConCmd( "witcher3_status", Help = "Print Witcher 3 mount status, caches, and DXC disassembler availability." )]
+	public static void StatusCommand()
+	{
+		var mount = _activeInstance;
+		if ( mount is null || !mount.IsMounted )
+		{
+			StaticLog.Info( "Witcher 3 mount: not mounted." );
+			return;
+		}
+
+		var dxcAvailable = DxcDisassembler.IsAvailable( mount._root );
+		var dxcPath = DxcDisassembler.LoadedLibraryPath ?? "(not loaded)";
+		var shaders = mount._shaders;
+		var switches = _switches is { Count: > 0 } ? string.Join( ", ", _switches ) : "(none)";
+
+		StaticLog.Info(
+			$"Witcher 3 mount: mounted ({mount._root})\n" +
+			$"  Bundles: {mount._index?.Bundles.Count ?? 0} ({mount._index?.Files.Count ?? 0} files), Textures: {mount._textures?.Entries.Count ?? 0}, Sounds: {mount._sounds?.Entries.Count ?? 0}\n" +
+			$"  Caches: rigs={(mount._rigs is not null ? "loaded" : "idle")}, worlds={mount._worldFiles?.Count ?? 0}, terrains={mount._terrains.Count}, groundArrays={mount._groundArrays.Count}, collisions={mount._collisions?.Entries.Count ?? 0}\n" +
+			$"  DXC Disassembler: {(dxcAvailable ? $"available ({dxcPath})" : "unavailable")}\n" +
+			$"  RuntimeShaderCache: tracked={shaders?.TrackedCount ?? 0}, cached={shaders?.CachedCount ?? 0}, compiled={shaders?.CompiledCount ?? 0}, failed={shaders?.FailedCount ?? 0}, dir={shaders?.CacheDirectory ?? "(not initialized)"}\n" +
+			$"  ConVars: witcher3_placeinstanced={PlaceInstanced}, witcher3_trace={TraceLoads} | tw3_groups.txt: {switches}" );
+	}
+
+	/// <summary>A debug switch from %TEMP%\tw3_groups.txt (crash bisect: "stockshader", "onelod", "notex") or matching native ConVar.</summary>
+	internal static bool Switch( string name )
+	{
+		if ( name.Equals( "noplaceinstanced", StringComparison.OrdinalIgnoreCase ) && !PlaceInstanced )
+			return true;
+
+		return _switches?.Contains( name ) == true;
+	}
 
 	static readonly Sandbox.Diagnostics.Logger StaticLog = new( "witcher3" );
 
@@ -396,10 +461,10 @@ public class Witcher3Mount : BaseGameMount
 	internal static int? SwitchValue( string name ) => _switches?.Select( s => s.Split( '=' ) ).Where( p => p.Length == 2 && p[0].Equals( name, StringComparison.OrdinalIgnoreCase ) && int.TryParse( p[1], out _ ) ).Select( p => (int?)int.Parse( p[1] ) ).FirstOrDefault();
 	static HashSet<string>? _switches;
 
-	/// <summary>Debug ("trace" in the switch file): appends every resource load to %TEMP%\tw3_loads.txt before it starts, so the last line survives a GPU crash.</summary>
+	/// <summary>Debug ("trace" in the switch file or witcher3_trace ConVar): appends every resource load to %TEMP%\tw3_loads.txt before it starts, so the last line survives a GPU crash.</summary>
 	internal static void Trace( string kind, string path )
 	{
-		if ( !_trace )
+		if ( !_trace && !TraceLoads )
 			return;
 
 		try { File.AppendAllText( System.IO.Path.Combine( System.IO.Path.GetTempPath(), "tw3_loads.txt" ), $"{DateTime.Now:HH:mm:ss.fff} {kind} {path}{Environment.NewLine}" ); }
@@ -486,6 +551,21 @@ public class Witcher3Mount : BaseGameMount
 
 	protected override void Shutdown()
 	{
+		_activeInstance = null;
+
+		_shaderBridge?.Dispose();
+		_shaderBridge = null;
+		_shaders?.Dispose();
+		_shaders = null;
+
+		_rigs = null;
+		_worldFiles = null;
+		_terrains.Clear();
+		_groundArrays.Clear();
+		_arrayBlob = null;
+		_arrayBlobEntry = null;
+		_codebooks = null;
+
 		_sounds?.Dispose();
 		_sounds = null;
 		_textures?.Dispose();
@@ -498,6 +578,8 @@ public class Witcher3Mount : BaseGameMount
 		}
 		_index?.Dispose();
 		_index = null;
+
+		IsMounted = false;
 	}
 }
 

@@ -21,7 +21,7 @@ partial class TerrainTileLoader( BundleEntry file ) : ResourceLoader<Witcher3Mou
 
 	static Vector3 Engine( float x, float y, float z ) => new Vector3( y, -x, z ) * MetresToInches;
 
-	protected override object Load()
+	protected override async Task<object> LoadAsync()
 	{
 		Witcher3Mount.Trace( "terrain", Path );
 		var path = BundleIndex.NormalizePath( file.Name );
@@ -62,7 +62,9 @@ partial class TerrainTileLoader( BundleEntry file ) : ResourceLoader<Witcher3Mou
 		var (groundPath, normalPath) = Host.GroundArraysFor( path );
 		int Slices( string? arrayPath ) => arrayPath is not null && Host.Textures.ByPath.TryGetValue( arrayPath, out var entry ) ? entry.SliceCount : 0;
 
-		var material = MeshMaterials.CreateTerrain( $"{path}.vmat", macro, control, controlRes, groundPath, Slices( groundPath ), normalPath, Slices( normalPath ), world.TextureParams, usedIds );
+		var material = await MeshMaterials.CreateTerrainAsync( Host, $"{path}.vmat", macro, control, controlRes, groundPath, Slices( groundPath ), normalPath, Slices( normalPath ), world.TextureParams, usedIds );
+		if ( !ThreadSafe.IsMainThread )
+			await GameTask.MainThread();
 
 		var builder = Model.Builder.WithName( Path );
 		BBox? all = null;

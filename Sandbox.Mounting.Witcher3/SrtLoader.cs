@@ -75,31 +75,38 @@ class SrtLoader( BundleEntry file ) : ResourceLoader<Witcher3Mount>
 		return null;
 	}
 
-	Material CreateMaterial( string name, string? diffusePath, string? normalPath, bool leaf )
+	Material CreateMaterial( string name, Shader? pbrShader, string? diffusePath, string? normalPath, bool leaf )
 	{
 		Material? material = null;
-		try
+		if ( pbrShader is { IsValid: true } )
 		{
-			if ( !Witcher3Mount.Switch( "stockshader" ) )
-				material = Material.Create( name, "shaders/tw3_standard.shader" );
-		}
-		catch ( Exception ex )
-		{
-			Log.Warning( $"witcher3: shader tw3_standard: {ex.Message}" );
+			try
+			{
+				material = Material.Create( name, pbrShader );
+			}
+			catch ( Exception ex )
+			{
+				Log.Warning( $"witcher3: shader pbr_std for {name}: {ex.Message}" );
+			}
 		}
 
-		var custom = material is not null && material.IsValid();
-		if ( !custom )
+		var usePbr = material is not null && material.IsValid();
+		if ( !usePbr )
 			material = Material.Create( name, "shaders/complex.shader" );
 
 		var m = material!;
-		m.Set( "g_tColor", LoadTexture( diffusePath ) ?? Texture.White );
-		m.Set( "g_tNormal", LoadTexture( normalPath ) ?? FlatNormal );
-		if ( custom )
-			// What the normal map's alpha holds in SpeedTree textures is not known, so the gloss-from-normal-alpha path (-1) of tw3_standard is not used.
-			m.Set( "g_flRoughness", 0.8f );
+		if ( usePbr )
+		{
+			m.Set( "g_t_Diffuse", LoadTexture( diffusePath ) ?? Texture.White );
+			m.Set( "g_t_Normal", LoadTexture( normalPath ) ?? FlatNormal );
+			m.Set( "g_fl_VarianceOffset", 0f );
+			m.Set( "g_fl_wetness_switch", 0f );
+			m.Set( "g_v_VarianceColor", new Vector4( 0.5f, 0.5f, 0.5f, 1f ) );
+		}
 		else
 		{
+			m.Set( "g_tColor", LoadTexture( diffusePath ) ?? Texture.White );
+			m.Set( "g_tNormal", LoadTexture( normalPath ) ?? FlatNormal );
 			m.Set( "Roughness", 0.8f );
 			m.Set( "Metalness", 0f );
 			m.Set( "g_tAmbientOcclusion", Texture.White );
@@ -110,8 +117,11 @@ class SrtLoader( BundleEntry file ) : ResourceLoader<Witcher3Mount>
 			if ( !Witcher3Mount.Switch( "srtnoalphatest" ) )
 			{
 				m.SetFeature( "F_ALPHA_TEST", 1 );
-				var cutoff = (Witcher3Mount.SwitchValue( "srtcutoff" ) ?? 33) / 100f;
-				m.Set( custom ? "g_flAlphaCutoff" : "g_flAlphaTestReference", cutoff );
+				if ( !usePbr )
+				{
+					var cutoff = (Witcher3Mount.SwitchValue( "srtcutoff" ) ?? 33) / 100f;
+					m.Set( "g_flAlphaTestReference", cutoff );
+				}
 			}
 
 			m.SetFeature( "F_RENDER_BACKFACES", 1 );
@@ -120,9 +130,13 @@ class SrtLoader( BundleEntry file ) : ResourceLoader<Witcher3Mount>
 		return m;
 	}
 
-	protected override object Load()
+	protected override async Task<object> LoadAsync()
 	{
 		Witcher3Mount.Trace( "srt", Path );
+		var pbrShader = Witcher3Mount.Switch( "stockshader" ) ? null : await Host.ShaderBridge.GetFallbackPbrShaderAsync();
+		if ( !ThreadSafe.IsMainThread )
+			await GameTask.MainThread();
+
 		var srtPath = BundleIndex.NormalizePath( file.Name );
 		var geometry = SrtTree.Parse( file.Bundle.Read( file ) ).ReadGeometry();
 		var cards = Witcher3Mount.Switch( "nosrtcards" ) ? SrtCardMode.Collapsed : Witcher3Mount.Switch( "srtcrosscards" ) ? SrtCardMode.Cross : SrtCardMode.Plane;
@@ -144,7 +158,7 @@ class SrtLoader( BundleEntry file ) : ResourceLoader<Witcher3Mount>
 			var diffuse = tree.Diffuse[part.RenderState];
 			var normal = tree.Normal[part.RenderState];
 			if ( !materials.TryGetValue( (diffuse, normal, part.Leaf), out var material ) )
-				materials[(diffuse, normal, part.Leaf)] = material = CreateMaterial( $"{baseName}_{materials.Count}.vmat", diffuse, normal, part.Leaf );
+				materials[(diffuse, normal, part.Leaf)] = material = CreateMaterial( $"{baseName}_{materials.Count}.vmat", pbrShader, diffuse, normal, part.Leaf );
 
 			var vertices = new Vertex[part.Positions.Length];
 			var partLow = new Vector3( float.MaxValue );

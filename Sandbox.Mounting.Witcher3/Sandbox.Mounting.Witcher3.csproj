@@ -10,6 +10,7 @@
     <LangVersion>14</LangVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <DefineConstants>$(DefineConstants);TW3_MOUNT</DefineConstants>
     <NoWarn>1701;1702;1591</NoWarn>
 
     <!-- The installed s&box. Override with: dotnet build -p:SboxDir="X:\path\to\sbox" -->
@@ -37,15 +38,30 @@
     </Reference>
   </ItemGroup>
 
-  <!-- Format code is shared source, not a second DLL: the mount loader only resolves witcher3.dll. -->
+  <!-- Format code and runtime DXIL shader generator are shared source, not a second DLL: the mount loader only resolves witcher3.dll. -->
   <ItemGroup>
     <Compile Include="..\Tw3.Core\**\*.cs" Exclude="..\Tw3.Core\obj\**;..\Tw3.Core\bin\**" LinkBase="Tw3.Core" />
+    <Compile Include="..\Tw3.Tool\ShaderMetaProbe.cs" Link="ShaderGen\ShaderMetaProbe.cs" />
+    <Compile Include="..\Tw3.Tool\ShaderGen\ConstantMap.cs" Link="ShaderGen\ConstantMap.cs" />
+    <Compile Include="..\Tw3.Tool\ShaderGen\DxilReader.cs" Link="ShaderGen\DxilReader.cs" />
+    <Compile Include="..\Tw3.Tool\ShaderGen\ExprGraph.cs" Link="ShaderGen\ExprGraph.cs" />
+    <Compile Include="..\Tw3.Tool\ShaderGen\ExprPrinter.cs" Link="ShaderGen\ExprPrinter.cs" />
+    <Compile Include="..\Tw3.Tool\ShaderGen\GraphParameters.cs" Link="ShaderGen\GraphParameters.cs" />
+    <Compile Include="..\Tw3.Tool\ShaderGen\HlslEmitter.cs" Link="ShaderGen\HlslEmitter.cs" />
+    <Compile Include="..\Tw3.Tool\ShaderGen\Interpolants.cs" Link="ShaderGen\Interpolants.cs" />
+    <Compile Include="..\Tw3.Tool\ShaderGen\Interpreter.cs" Link="ShaderGen\Interpreter.cs" />
+    <Compile Include="..\Tw3.Tool\ShaderGen\IrSemantics.cs" Link="ShaderGen\IrSemantics.cs" />
+    <Compile Include="..\Tw3.Tool\ShaderGen\ShaderEnv.cs" Link="ShaderGen\ShaderEnv.cs" />
+    <Compile Include="..\Tw3.Tool\ShaderGen\ShaderGenerator.cs" Link="ShaderGen\ShaderGenerator.cs" />
+    <Compile Include="..\Tw3.Tool\ShaderGen\ShaderGraphCatalog.cs" Link="ShaderGen\ShaderGraphCatalog.cs" />
+    <Compile Include="..\Tw3.Tool\ShaderGen\ShaderModel.cs" Link="ShaderGen\ShaderModel.cs" />
+    <Compile Include="..\Tw3.Tool\ShaderGen\ShaderTextWriter.cs" Link="ShaderGen\ShaderTextWriter.cs" />
+    <Compile Include="..\Tw3.Tool\ShaderGen\Tracer.cs" Link="ShaderGen\Tracer.cs" />
   </ItemGroup>
 
   <!-- Wwise strips Vorbis codebooks into a shared library (ww2ogg project, BSD-3-Clause); see CodebookLibrary.cs. -->
   <ItemGroup>
     <EmbeddedResource Include="..\Tw3.Core\Audio\packed_codebooks_aoTuV_603.bin" LogicalName="packed_codebooks_aoTuV_603.bin" />
-    <EmbeddedResource Include="Assets\shaders\tw3_gen_registry.txt" LogicalName="tw3_gen_registry.txt" />
   </ItemGroup>
 
   <!-- s&box mounts/ loader requires AssemblyMetadata("Ident", ...) on precompiled mount DLLs (Directory.LoadAssemblies). -->
