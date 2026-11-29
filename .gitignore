@@ -1,13 +1,22 @@
-# Build output
+# Build output and IDE / editor artifacts
 bin/
 obj/
 *.user
 .vs/
+.sbox/
+*.old
+*.shader_c
+*.failed
+*.stamp
 
-# Local tool settings (permissions etc.), not part of the project
-.claude/settings.local.json
+# Local tool settings and scratch config
+.claude/
 
-# Never commit game data or extracted assets. The mount reads the player's own install in place.
+# Editor test scene state and compiled test shaders
+tw3_editor_test/Assets/scenes/minimal.scene*
+tw3_editor_test/Assets/shaders/
+
+# Never commit game data, extracted assets, or shader dumps. The mount reads the player's own install in place.
 *.bundle
 *.cache
 *.w3strings
@@ -16,10 +25,13 @@ obj/
 *.bnk
 *.xbm
 *.w2*
+*.flyr
+*.srt
+*.journal
 *.buffer
 *.ogg
 *.wav
 *.dds
-
-# Test-project copy of the mount shader (compiled there by the editor, then copied into Sandbox.Mounting.Witcher3\Assets\shaders)
-tw3_editor_test/Assets/shaders/
+*.dxil
+*.cso
+*.expr.json
