@@ -103,6 +103,91 @@ public sealed class CookedCollision
 		};
 	}
 
+	/// <summary>True when <paramref name="name"/> is a real physical material tag (non-empty and not the <c>None</c> placeholder).</summary>
+	public static bool IsValidMaterialName( string? name )
+		=> !string.IsNullOrEmpty( name ) && !name.Equals( "None", StringComparison.OrdinalIgnoreCase );
+
+	/// <summary>
+	/// Tallies physical surface material occurrences across all shapes in this payload.
+	/// Triangle meshes with per-triangle <see cref="CollisionShape.TriangleMaterials"/> are weighted by triangle count when
+	/// <see cref="CookedTriangleMesh.MaterialIndices"/> is present; other shapes contribute one occurrence of <see cref="CollisionShape.Material"/>.
+	/// </summary>
+	public Dictionary<string, int> CountSurfaceMaterials()
+	{
+		var counts = new Dictionary<string, int>( StringComparer.Ordinal );
+		foreach ( var shape in Shapes )
+		{
+			if ( shape.Type == CollisionShapeType.TriangleMesh && shape.TriangleMaterials.Length > 0 )
+			{
+				var mesh = CookedTriangleMesh.Parse( shape.Data );
+				if ( mesh.MaterialIndices is { Length: > 0 } indices )
+				{
+					foreach ( var idx in indices )
+					{
+						if ( idx < shape.TriangleMaterials.Length )
+						{
+							var mat = shape.TriangleMaterials[idx];
+							if ( IsValidMaterialName( mat ) )
+								counts[mat] = counts.GetValueOrDefault( mat ) + 1;
+						}
+					}
+
+					continue;
+				}
+
+				foreach ( var mat in shape.TriangleMaterials )
+				{
+					if ( IsValidMaterialName( mat ) )
+						counts[mat] = counts.GetValueOrDefault( mat ) + 1;
+				}
+
+				continue;
+			}
+
+			if ( IsValidMaterialName( shape.Material ) )
+				counts[shape.Material] = counts.GetValueOrDefault( shape.Material ) + 1;
+		}
+
+		return counts;
+	}
+
+	/// <summary>The dominant physical surface material of this payload (highest triangle/shape count, tie-broken alphabetically), or null if none.</summary>
+	public string? GetDominantSurfaceMaterial()
+	{
+		string? best = null;
+		var bestCount = 0;
+		foreach ( var (name, count) in CountSurfaceMaterials() )
+		{
+			if ( count > bestCount || (count == bestCount && best is not null && string.CompareOrdinal( name, best ) < 0) )
+			{
+				best = name;
+				bestCount = count;
+			}
+		}
+
+		return best;
+	}
+
+	/// <summary>All distinct valid physical surface material names referenced by this payload, sorted alphabetically.</summary>
+	public IReadOnlyList<string> GetSurfaceMaterials()
+	{
+		var set = new HashSet<string>( StringComparer.Ordinal );
+		foreach ( var shape in Shapes )
+		{
+			if ( IsValidMaterialName( shape.Material ) )
+				set.Add( shape.Material );
+			foreach ( var mat in shape.TriangleMaterials )
+			{
+				if ( IsValidMaterialName( mat ) )
+					set.Add( mat );
+			}
+		}
+
+		var list = set.ToList();
+		list.Sort( StringComparer.Ordinal );
+		return list;
+	}
+
 	static string ReadString( ReadOnlySpan<byte> s, ref int p )
 	{
 		var length = s[p];
