@@ -16,7 +16,7 @@ internal sealed class GenResult
 	public List<string> Approximations = new();
 	public SortedSet<string> OpsSeen = new();
 	public string Check = "";
-	public double CheckErr;
+	public double CheckErr = 0;
 	public bool AlphaExact, ColourExact;
 	public int Nodes;
 }
@@ -26,7 +26,8 @@ internal sealed class GenTarget { public string Name = ""; public int Row; publi
 internal sealed class ShaderModel
 {
 	public string Graph = "", Mode = "";
-	public uint Tag; public ulong PsKey, VsKey;
+	public uint Tag; public ulong PsKey, VsKey, DsKey;
+	public bool HasDs => DsKey != 0;
 	public Dictionary<string, GraphParam> Params = new();
 	public SlotNamer Nm = null!;
 	public IrFunction Ps = null!;
@@ -45,7 +46,7 @@ internal sealed class ShaderModel
 			s = new InterpolantSemantic { Kind = "svPosition", Hlsl = "i.vPositionSs." + "xyzw"[comp], Desc = "SV_Position " + "xyzw"[comp], Mapped = true };
 		else if ( psName.StartsWith( "SV_IsFrontFace" ) )
 			s = new InterpolantSemantic { Kind = "frontFace", Hlsl = "1", Desc = "SV_IsFrontFace: treated as front-facing (back-face reflection not applied)", Mapped = true };
-		else if ( VsOut.TryGetValue( (psName, comp), out var n ) ) s = ClassifyVs( n );
+		else if ( VsOut.TryGetValue( (psName, comp), out var n ) ) s = HasDs ? ClassifyDs( psName, comp, n ) : ClassifyVs( n );
 		else s = new InterpolantSemantic { Kind = "unknown", Desc = "no vertex output " + psName + "." + "xyzw"[comp] + ": default 0", Mapped = false };
 		return cache[(psName, comp)] = s;
 	}

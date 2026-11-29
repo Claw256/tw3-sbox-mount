@@ -86,18 +86,68 @@ internal static class Interpolants
 	}
 
 	/// <summary>The vertex stage of one record: every output component as a traced expression, for interpolant classification.</summary>
-	internal static Dictionary<(string Name, int Comp), ExprNode> GenVsOut( ShaderMetaProbe.Cache c, ulong vsKey )
+	internal static Dictionary<(string Name, int Comp), ExprNode> GenVsOut( ShaderMetaProbe.Cache c, ulong vsKey, string? tw3Root = null, bool useDiskCache = true ) => GenStageOut( c, vsKey, "vs_main", tw3Root, useDiskCache );
+
+	/// <summary>The domain stage of a tessellated record (e.g. terrain): every output component of ds_main as a traced expression.</summary>
+	internal static Dictionary<(string Name, int Comp), ExprNode> GenDsOut( ShaderMetaProbe.Cache c, ulong dsKey, string? tw3Root = null, bool useDiskCache = true ) => GenStageOut( c, dsKey, "ds_main", tw3Root, useDiskCache );
+
+	static Dictionary<(string Name, int Comp), ExprNode> GenStageOut( ShaderMetaProbe.Cache c, ulong key, string entry, string? tw3Root, bool useDiskCache )
 	{
-		var vsOut = new Dictionary<(string Name, int Comp), ExprNode>();
-		if ( vsKey == 0 ) return vsOut;
-		var vsFn = ParseIr( DisassemblePs( c, vsKey ), "vs_main" );
-		var vs = new Tracer( vsFn ) { ModelMemory = true };
-		foreach ( var g in vsFn.All.Where( i => i.Callee.StartsWith( "dx.op.storeOutput" ) ).GroupBy( s => int.Parse( s.A[1] ) ) )
+		var stageOut = new Dictionary<(string Name, int Comp), ExprNode>();
+		if ( key == 0 ) return stageOut;
+		var fn = ParseIr( DisassemblePs( c, key, tw3Root, useDiskCache ), entry );
+		var tr = new Tracer( fn ) { ModelMemory = true };
+		foreach ( var g in fn.All.Where( i => i.Callee.StartsWith( "dx.op.storeOutput" ) ).GroupBy( s => int.Parse( s.A[1] ) ) )
 		{
-			if ( g.Key >= vsFn.Out.Count ) continue;
-			string key = vsFn.Out[g.Key].Name + vsFn.Out[g.Key].Index;
-			foreach ( var cg in g.GroupBy( s => int.Parse( s.A[3] ) ) ) { var last = cg.Last(); vsOut[(key, cg.Key)] = vs.Opnd( last.A[4], last.AT[4] ); }
+			if ( g.Key >= fn.Out.Count ) continue;
+			string k = fn.Out[g.Key].Name + fn.Out[g.Key].Index;
+			foreach ( var cg in g.GroupBy( s => int.Parse( s.A[3] ) ) ) { var last = cg.Last(); stageOut[(k, cg.Key)] = tr.Opnd( last.A[4], last.AT[4] ); }
 		}
-		return vsOut;
+		return stageOut;
+	}
+
+	/// <summary>Classify one domain-shader (ds_main) output component (terrain tessellation stage).</summary>
+	internal static InterpolantSemantic ClassifyDs( string psName, int comp, ExprNode n )
+	{
+		if ( n.K == "c" ) return new InterpolantSemantic { Kind = "const", Hlsl = n.T == 'b' ? ( n.V != 0 ? "true" : "false" ) : GenNum( n.V, n.T ), Desc = "constant " + GenNum( n.V, n.T ), Mapped = true };
+		bool hasCornerX = false, hasCornerY = false, hasRsqrt = false, hasTex0 = false, hasTex3 = false, hasCb5_0 = false, hasPatchConst = false;
+		var seen = new HashSet<ExprNode>(); var st = new Stack<ExprNode>(); st.Push( n );
+		while ( st.Count > 0 )
+		{
+			var x = st.Pop();
+			if ( !seen.Add( x ) ) continue;
+			if ( x.K == "in" && x.S == "TESS_BLOCK_CORNER0" ) { if ( (int)x.V == 0 ) hasCornerX = true; else if ( (int)x.V == 1 ) hasCornerY = true; }
+			else if ( x.K == "op" && x.S == "rsqrt" ) hasRsqrt = true;
+			else if ( x.K == "tex" && x.Cls == 0 ) hasTex0 = true;
+			else if ( x.K == "tex" && x.Cls == 3 ) hasTex3 = true;
+			else if ( x.K == "cb" && x.Cls == 5 && x.R == 0 ) hasCb5_0 = true;
+			else if ( x.K == "leaf" && x.S.StartsWith( "LoadPatchConstant" ) ) hasPatchConst = true;
+			foreach ( var k in x.A ) st.Push( k );
+		}
+		// Heightmap finite-difference normal: rsqrt(dx^2 + dy^2 + dz^2) * (dx, dy, dz)
+		if ( hasRsqrt && hasTex0 && comp is >= 0 and <= 2 )
+		{
+			char c = "xyz"[comp];
+			return new InterpolantSemantic { Kind = "normal", Hlsl = "vNormalIn." + c, Desc = "terrain DS world normal (RED frame) " + c, Mapped = true, Need = "normal" };
+		}
+		// World position Z (RED frame metres): (cb5[0].y - cb5[0].x) * heightmap(t0) + cb5[0].x
+		// Checked before tile UV because the heightmap sample coordinates themselves depend on t3 and TESS_BLOCK_CORNER0.
+		if ( hasCb5_0 && hasTex0 )
+			return new InterpolantSemantic { Kind = "worldPos", Hlsl = "vWorldPosM.z", Desc = "terrain DS world position (metres, RED frame) z", Mapped = true, Need = "worldpos" };
+		// Clipmap tile UV (control map / macro map UV): remaps TESS_BLOCK_CORNER0 via rect table t3
+		if ( hasTex3 && ( hasCornerX || hasCornerY ) )
+		{
+			char c = hasCornerX ? 'x' : 'y';
+			return new InterpolantSemantic { Kind = "uv", Hlsl = "i.vTextureCoords." + c, Desc = "terrain DS tile UV." + c, Mapped = true };
+		}
+		// World position X/Y (RED frame metres): TESS_BLOCK_SIZE0 * DomainLocation + TESS_BLOCK_CORNER0
+		if ( !hasTex3 && hasCornerX && !hasCornerY )
+			return new InterpolantSemantic { Kind = "worldPos", Hlsl = "vWorldPosM.x", Desc = "terrain DS world position (metres, RED frame) x", Mapped = true, Need = "worldpos" };
+		if ( !hasTex3 && hasCornerY && !hasCornerX )
+			return new InterpolantSemantic { Kind = "worldPos", Hlsl = "vWorldPosM.y", Desc = "terrain DS world position (metres, RED frame) y", Mapped = true, Need = "worldpos" };
+		// Clipmap level index (TEXCOORD1.xy): always slice 0 in single-tile s&box terrain
+		if ( hasPatchConst && !hasCornerX && !hasCornerY )
+			return new InterpolantSemantic { Kind = "const", Hlsl = "0", Desc = "terrain DS clipmap level (0 in s&box)", Mapped = true };
+		return ClassifyVs( n );
 	}
 }

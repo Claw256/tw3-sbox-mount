@@ -9,7 +9,7 @@ using System.Text.RegularExpressions;
 // Exit codes: 0 all pass, 1 any FAIL or no shaders found, 2 usage error, missing directory or no dxc.
 static class HlslCheck
 {
-	const int MaxTextures = 32;
+	const int MaxTextures = 64;
 
 	// Stand-ins for the s&box names the generated PS block uses. Signatures follow the real s&box headers
 	// (material.hlsl, Depth.hlsl, descriptor_set_support.fxc); bodies are dummies.
@@ -60,7 +60,7 @@ struct ShadingModelStandard
 	// Feature defines enumerated 0/1; the S_ define of a pair is derived from its F_ define, as the StaticCombo lines declare.
 	static readonly (string Feature, string? Derived)[] FeatureDefines =
 	{
-		("F_ALPHA_TEST", null), ("F_TRANSLUCENT", "S_TRANSLUCENT"), ("F_ADDITIVE_BLEND", "S_ADDITIVE_BLEND"),
+		("F_ALPHA_TEST", "S_ALPHA_TEST"), ("F_TRANSLUCENT", "S_TRANSLUCENT"), ("F_ADDITIVE_BLEND", "S_ADDITIVE_BLEND"), ("F_RENDER_BACKFACES", "S_RENDER_BACKFACES"),
 	};
 
 	public static int Run( string[] args )
@@ -135,7 +135,7 @@ struct ShadingModelStandard
 		{
 			var line = raw.TrimEnd( '\r' );
 			var t = line.TrimStart();
-			if ( t.StartsWith( "StaticCombo(" ) || t.StartsWith( "CreateInputTexture2D(" ) || t.StartsWith( "RenderState(" ) || t.StartsWith( "#include" ) )
+			if ( t.StartsWith( "StaticCombo(" ) || t.StartsWith( "CreateInputTexture2D(" ) || t.StartsWith( "CreateInputTextureCube(" ) || t.StartsWith( "RenderState(" ) || t.StartsWith( "#include" ) )
 				continue;
 			// Attribute block of a global declaration: "float g_x < Default( 1 ); ... >;" -> "float g_x;"
 			line = Regex.Replace( line, @"^(\s*(?:Texture2DArray|Texture2D|TextureCube|SamplerState|float[1-4]?|int|uint|bool)\s+g_\w+)\s*<.*>\s*;", "$1;" );

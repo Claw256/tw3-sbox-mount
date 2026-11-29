@@ -3,9 +3,11 @@ namespace Tw3.Formats;
 /// <summary>
 /// One time-of-day keyframe of the exported environment (docs\ENVIRONMENT.md). Colours are 0..1 per channel as stored (not gamma converted), directions are unit vectors in engine axes.
 /// <see cref="Sky"/> (version 2) holds the sky dome, sun/moon disc and sky fog curves of <see cref="EnvSkyExport.Channels"/>, keyed by their name below <c>envParams.</c>.
+/// <see cref="Water"/> holds the 9 <c>m_water.*</c> curves sampled at the same keyframe (keyed by their name below <c>envParams.m_water.</c>; colour curves as [r, g, b, W], scalars as [v]).
 /// </summary>
 public sealed record EnvKey( double Hour, double[] SunDir, double[] SunColor, double SunColorScale, double[] MoonDir, double[] MoonColor, double MoonColorScale, double[] Ambient, double AmbientScale,
-	double[] SkyTop, double[] SkyHorizon, double[] FogColor, double FogColorScale, double FogDensity, double FogFinalExp, double Exposure, double SkyDayAmount, Dictionary<string, double[]>? Sky = null );
+	double[] SkyTop, double[] SkyHorizon, double[] FogColor, double FogColorScale, double FogDensity, double FogFinalExp, double Exposure, double SkyDayAmount, Dictionary<string, double[]>? Sky = null,
+	Dictionary<string, double[]>? Water = null );
 
 /// <summary>
 /// Sky resources by game depot path (the mount serves them as mount://witcher3/&lt;path&gt;). Version 2 adds the material graphs of the sky dome, sun and moon meshes (read from the mesh files) and
@@ -25,6 +27,37 @@ public sealed record EnvDoc( int Version, string World, string EnvDefinition, st
 public static class EnvExport
 {
 	public const double InchesPerMetre = 39.37007874;
+
+	/// <summary>The 9 <c>m_water.*</c> curves sampled into <see cref="EnvKey.Water"/>, keyed by their name below <c>envParams.m_water.</c>.</summary>
+	public static readonly string[] WaterChannels =
+	[
+		"waterColor",
+		"underWaterColor",
+		"underwaterBrightness",
+		"underWaterFogIntensity",
+		"waterFresnel",
+		"waterCaustics",
+		"waterFoamIntensity",
+		"waterAmbientScale",
+		"waterDiffuseScale",
+	];
+
+	/// <summary>Samples every <c>m_water.*</c> curve that has points at day fraction <paramref name="t"/>. Colour curves export [r, g, b, W], scalar curves [v]; empty/missing curves are omitted.</summary>
+	public static Dictionary<string, double[]>? SampleWater( Func<string, DayCurve?> curve, double t )
+	{
+		var r = new Dictionary<string, double[]>( StringComparer.Ordinal );
+		foreach ( var name in WaterChannels )
+		{
+			if ( curve( "m_water." + name ) is not { } c ) continue;
+			var v = c.Eval( t );
+			if ( v.Length == 0 ) continue;
+			r[name] = c.IsColor && v.Length >= 4
+				? [Math.Round( v[0] / 255.0, 6 ), Math.Round( v[1] / 255.0, 6 ), Math.Round( v[2] / 255.0, 6 ), Math.Round( v[3], 6 )]
+				: [Math.Round( v[0], 6 )];
+		}
+
+		return r.Count > 0 ? r : null;
+	}
 
 	/// <summary>Game (x east, y north, z up) to engine axes (y, -x, z) for a direction.</summary>
 	public static double[] Dir( double gx, double gy, double gz ) => [gy, -gx, gz];
@@ -71,7 +104,7 @@ public static class EnvExport
 			var az = yaw + (t - 0.5) * 2 * Math.PI;
 			var sc = Col( sunC, t, out var sS ); var mc = Col( moonC, t, out var mS ); var ac = Col( amb, t, out var aS ); var fc = Col( fog, t, out var fS );
 			keys.Add( new EnvKey( t * 24, Direction( S( sunH, t, 0.4 ), az ), sc, sS, Direction( S( moonH, t, -0.4 ), az + Math.PI ), mc, mS, ac, aS,
-				Col( top, t, out _ ), Col( hor, t, out _ ), fc, fS, S( dens, t, 0 ), S( fexp, t, 1 ), S( expo, t, 1 ), S( dayAmt, t, 1 ), EnvSkyExport.Sample( C, t ) ) );
+				Col( top, t, out _ ), Col( hor, t, out _ ), fc, fS, S( dens, t, 0 ), S( fexp, t, 1 ), S( expo, t, 1 ), S( dayAmt, t, 1 ), EnvSkyExport.Sample( C, t ), SampleWater( C, t ) ) );
 		}
 
 		// Weather: engine\environments\weather_*.csv lists the .env of each weather type; here only the names that exist.

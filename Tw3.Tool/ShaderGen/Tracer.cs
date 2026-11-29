@@ -340,7 +340,13 @@ internal sealed class Tracer
 					var h = Handle( b.A[1] );
 					var args = TexArgs( b ).Select( k => Opnd( b.A[k], b.AT[k] ) ).ToArray();
 					if ( ins.Idx > 3 ) return Const( 0, 'i' );
-					return Mk( "tex", TexKinds.GetValueOrDefault( b.DxOp, "tex" + b.DxOp ), ins.Idx, 0, h.Lower, 'f', args );
+					char texTy = b.Callee.EndsWith( ".i32" ) ? 'i' : 'f';
+					return Mk( "tex", TexKinds.GetValueOrDefault( b.DxOp, "tex" + b.DxOp ), ins.Idx, 0, h.Lower, texTy, args );
+				}
+				if ( b.Callee.StartsWith( "dx.op.getDimensions" ) )
+				{
+					var h = Handle( b.A[1] );
+					return Mk( "op", "texdim", ins.Idx, 0, h.Lower, 'i' );
 				}
 				if ( b.Callee.StartsWith( "dx.op.rawBufferLoad" ) || b.Callee.StartsWith( "dx.op.bufferLoad" ) )
 				{

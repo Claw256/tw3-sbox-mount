@@ -20,14 +20,14 @@ internal static class IrSemantics
 		["Hcos"] = "cosh", ["Hsin"] = "sinh", ["Htan"] = "tanh", ["Exp"] = "exp2", ["Frc"] = "frac", ["Log"] = "log2", ["Sqrt"] = "sqrt", ["Rsqrt"] = "rsqrt",
 		["Round_ne"] = "round", ["Round_ni"] = "floor", ["Round_pi"] = "ceil", ["Round_z"] = "ftrunc", ["FMax"] = "max", ["FMin"] = "min",
 		["IMax"] = "imax", ["IMin"] = "imin", ["UMax"] = "umax", ["UMin"] = "umin", ["FMad"] = "fmad", ["Fma"] = "fma", ["IMad"] = "imad", ["UMad"] = "umad",
-		["Dot2"] = "dot2", ["Dot3"] = "dot3", ["Dot4"] = "dot4", ["Countbits"] = "countbits", ["FirstbitLo"] = "firstbitlo", ["FirstbitHi"] = "firstbithi",
+		["Dot2"] = "dot2", ["Dot3"] = "dot3", ["Dot4"] = "dot4", ["Countbits"] = "countbits", ["FirstbitLo"] = "firstbitlo", ["FirstbitHi"] = "firstbithi", ["Bfrev"] = "bfrev",
 		["DerivCoarseX"] = "ddx", ["DerivCoarseY"] = "ddy", ["DerivFineX"] = "ddx", ["DerivFineY"] = "ddy",
 	};
 
 	internal static readonly Dictionary<int, string> DxOps = new()
 	{
 		[6] = "abs", [7] = "sat", [12] = "cos", [13] = "sin", [14] = "tan", [15] = "acos", [16] = "asin", [17] = "atan", [18] = "cosh", [19] = "sinh", [20] = "tanh",
-		[21] = "exp2", [22] = "frac", [23] = "log2", [24] = "sqrt", [25] = "rsqrt", [26] = "round", [27] = "floor", [28] = "ceil", [29] = "ftrunc",
+		[21] = "exp2", [22] = "frac", [23] = "log2", [24] = "sqrt", [25] = "rsqrt", [26] = "round", [27] = "floor", [28] = "ceil", [29] = "ftrunc", [30] = "bfrev",
 		[35] = "max", [36] = "min", [37] = "imax", [38] = "imin", [39] = "umax", [40] = "umin", [46] = "fmad", [47] = "fma", [48] = "imad", [49] = "umad",
 		[54] = "dot2", [55] = "dot3", [56] = "dot4",
 	};
@@ -119,6 +119,7 @@ internal static class IrSemantics
 			case "countbits": return BitOperations.PopCount( (uint)(long)a[0] );
 			case "firstbitlo": { var v = (uint)(long)a[0]; return v == 0 ? -1 : BitOperations.TrailingZeroCount( v ); }
 			case "firstbithi": { var v = (uint)(long)a[0]; return v == 0 ? -1 : 31 - BitOperations.LeadingZeroCount( v ); }
+			case "bfrev": { uint v = (uint)(long)a[0], r = 0; for ( int i = 0; i < 32; i++ ) { r = ( r << 1 ) | ( v & 1 ); v >>= 1; } return (int)r; }
 			case "uitofp": return Fl( (float)(uint)(long)a[0] );
 			case "sitofp": return Fl( (float)(int)(long)a[0] );
 			case "fptosi": { var x = F0(); return float.IsNaN( x ) ? 0 : (int)Math.Clamp( MathF.Truncate( x ), int.MinValue, int.MaxValue ); }

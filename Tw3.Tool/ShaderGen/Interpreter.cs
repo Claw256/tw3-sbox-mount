@@ -10,7 +10,7 @@ using Tw3.CR2W;
 // Interpreter: the reference IR interpreter (the numeric ground truth of the verify gate) and the DAG evaluator driven by its recorded values.
 internal sealed class InterpEnv
 {
-	public int Seed;
+	public int Seed = 0;
 	public Dictionary<(int, int, int), double> CbFix = new();
 	static double H( long x )
 	{

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
 using System.Numerics;
@@ -12,19 +13,21 @@ internal sealed class GraphFlags { public bool TwoSided, Masked; }
 
 internal static class ShaderTextWriter
 {
-	internal static readonly Dictionary<string, GraphFlags> genFlagCache = new();
+	internal static readonly ConcurrentDictionary<string, GraphFlags> genFlagCache = new( StringComparer.OrdinalIgnoreCase );
 
-	internal static BundleIndex? genIndex;
+	internal static BundleIndex? genIndex = null;
 
-	internal static GraphFlags GenGraphFlags( string graph )
+	internal static GraphFlags GenGraphFlags( string graph ) => GenGraphFlags( genIndex, graph );
+
+	internal static GraphFlags GenGraphFlags( BundleIndex? index, string graph )
 	{
 		if ( genFlagCache.TryGetValue( graph, out var f ) ) return f;
 		f = new GraphFlags();
 		try
 		{
-			if ( genIndex is not null )
+			if ( index is not null )
 			{
-				var file = Tw3.CR2W.Cr2wFile.Parse( genIndex.Read( graph.Replace( '\\', '/' ) ) );
+				var file = Tw3.CR2W.Cr2wFile.Parse( index.Read( graph.Replace( '\\', '/' ) ) );
 				var chunk = file.Chunks.FirstOrDefault( c => c.TypeName == "CMaterialGraph" );
 				if ( chunk is not null )
 				{
@@ -38,18 +41,34 @@ internal static class ShaderTextWriter
 		return genFlagCache[graph] = f;
 	}
 
-	internal static void GenEmit( ShaderModel m, GenResult res, string outDir )
+	static bool IsUnlitSkyGraph( string graphPath )
 	{
+		var p = graphPath.Replace( '\\', '/' ).ToLowerInvariant();
+		return p.Contains( "sky_layered" )
+			|| p.Contains( "cloud_layer_" )
+			|| p.EndsWith( "/sun.w2mg" )
+			|| p.EndsWith( "/moonmat.w2mg" )
+			|| p.Contains( "/skyboxes/" );
+	}
+
+	internal static string? GenEmitSource( ShaderModel m, BundleIndex? index, GenResult res, out HlslEmitter? emitterOut, out List<string> featuresOut, out List<int> keptIdxOut, out List<int> maskIdxOut )
+	{
+		emitterOut = null;
+		featuresOut = new List<string>();
+		keptIdxOut = new List<int>();
+		maskIdxOut = new List<int>();
+
 		uint fam = m.Tag & 0xF;
 		var tg = m.Targets.Where( t => t.Name.StartsWith( "SV_Target" ) ).ToList();
 		var t0 = tg.FirstOrDefault( t => t.Name == "SV_Target0" );
 		var t1 = tg.FirstOrDefault( t => t.Name == "SV_Target1" );
-		if ( t0 is null ) { res.Status = "failed"; res.Error = "pixel shader writes no SV_Target0 (depth / shadow permutation)"; return; }
+		if ( t0 is null ) { res.Status = "failed"; res.Error = "pixel shader writes no SV_Target0 (depth / shadow permutation)"; return null; }
 		bool gbuf = fam == 5 && t1 is not null && tg.Count >= 3 && t0.W[0] is not null && t1.W[0] is not null && t1.W[3] is not null;
+		bool unlitSky = !gbuf && IsUnlitSkyGraph( m.Graph );
 		bool additive = m.Mode == "RBM_Addtive";
 		bool blend = m.Mode == "RBM_AlphaBlend" || additive;
-		if ( !gbuf && fam != 1 ) { res.Status = "failed"; res.Error = $"tag 0x{m.Tag:X}: neither a GBuffer (low nibble 5, three targets) nor a forward (low nibble 1) permutation"; return; }
-		if ( !gbuf && ( t0.W[0] is null || t0.W[1] is null || t0.W[2] is null || t0.W[3] is null ) ) { res.Status = "failed"; res.Error = "forward target 0 does not write all four components"; return; }
+		if ( !gbuf && fam != 1 ) { res.Status = "failed"; res.Error = $"tag 0x{m.Tag:X}: neither a GBuffer (low nibble 5, three targets) nor a forward (low nibble 1) permutation"; return null; }
+		if ( !gbuf && ( t0.W[0] is null || t0.W[1] is null || t0.W[2] is null || t0.W[3] is null ) ) { res.Status = "failed"; res.Error = "forward target 0 does not write all four components"; return null; }
 
 		var em = new HlslEmitter( m );
 		var features = new List<string>();
@@ -81,7 +100,7 @@ internal static class ShaderTextWriter
 		else
 		{
 			rgb = new List<ExprNode> { t0.W[0]!, t0.W[1]!, t0.W[2]! };
-			colourFallback = !additive && HlslEmitter.HasOpaque( rgb );
+			colourFallback = !additive && !unlitSky && HlslEmitter.HasOpaque( rgb, m.Ps );
 			if ( !colourFallback ) { roots.AddRange( rgb ); strict.AddRange( rgb ); }
 			roots.Add( t0.W[3]! ); strict.Add( t0.W[3]! );
 		}
@@ -109,13 +128,13 @@ internal static class ShaderTextWriter
 		if ( keptDiscards.Count > 0 || maskKept.Count > 0 ) features.Add( "F_ALPHA_TEST" );
 		if ( keptDiscards.Count > 0 )
 		{
-			clipColour.Append( "\t\t#if ( F_ALPHA_TEST )\n" );
+			clipColour.Append( "\t\t#if ( S_ALPHA_TEST )\n" );
 			foreach ( var d in keptDiscards ) clipColour.Append( $"\t\t\tclip( {E( d )} ? -1.0 : 1.0 );\n" );
 			clipColour.Append( "\t\t#endif\n" );
 		}
 		if ( mem is not null )
 		{
-			clipMask.Append( "\t\t#if ( F_ALPHA_TEST )\n" );
+			clipMask.Append( "\t\t#if ( S_ALPHA_TEST )\n" );
 			foreach ( var d in maskKept ) clipMask.Append( $"\t\t\tclip( {mem.Text( d )} ? -1.0 : 1.0 );\n" );
 			clipMask.Append( "\t\t#endif\n" );
 		}
@@ -163,22 +182,30 @@ internal static class ShaderTextWriter
 				em.Approx.Add( "colour expression depends on lighting terms the tracer cannot resolve (loops / dynamic constant buffers): replaced by " + ( diffuse is null ? "grey 0.5" : "the raw '" + diffuse + "' texture rgb, pow 2.2" ) );
 				sb.Append( $"\t\tfloat3 vColourOut = {fall};\n" );
 			}
-			if ( additive )
+			if ( unlitSky )
 			{
-				guarded.Append( "\t\tm.Albedo = 0;\n\t\tm.Emission = vColourOut;\n\t\tm.Opacity = 1;\n" );
+				guarded.Append( "\t\treturn float4( max( vColourOut, 0.0 ), saturate( flAlphaOut ) );\n" );
+				res.Notes.Add( "unlit sky/cloud forward pass: returns traced float4( vColourOut, flAlphaOut ) directly without ShadingModelStandard::Shade; DepthWriteEnable = false, CullMode = NONE" );
 			}
 			else
 			{
-				guarded.Append( "\t\tm.Albedo = " + ( colourFallback ? "vColourOut" : "saturate( vColourOut )" ) + ";\n\t\tm.Emission = 0;\n" );
-				guarded.Append( "\t\t#if ( S_TRANSLUCENT )\n\t\t\tm.Opacity = saturate( flAlphaOut );\n\t\t#else\n\t\t\tm.Opacity = 1;\n\t\t#endif\n" );
+				if ( additive )
+				{
+					guarded.Append( "\t\tm.Albedo = 0;\n\t\tm.Emission = vColourOut;\n\t\tm.Opacity = 1;\n" );
+				}
+				else
+				{
+					guarded.Append( "\t\tm.Albedo = " + ( colourFallback ? "vColourOut" : "saturate( vColourOut )" ) + ";\n\t\tm.Emission = 0;\n" );
+					guarded.Append( "\t\t#if ( S_TRANSLUCENT )\n\t\t\tm.Opacity = saturate( flAlphaOut );\n\t\t#else\n\t\t\tm.Opacity = 1;\n\t\t#endif\n" );
+				}
+				guarded.Append( "\t\tm.Normal = normalize( i.vNormalWs );\n\t\tm.TextureCoords = i.vTextureCoords.xy;\n\t\tm.Roughness = 1;\n\t\tm.Metalness = 0;\n\t\tm.AmbientOcclusion = 1;\n\t\tm.TintMask = 1;\n\t\tm.Transmission = 0;\n" );
+				res.Notes.Add( "forward pass: the game shader lights the surface itself; only colour and alpha are reproduced, s&box lights the result (Roughness 1, flat vertex normal)" );
 			}
-			guarded.Append( "\t\tm.Normal = normalize( i.vNormalWs );\n\t\tm.TextureCoords = i.vTextureCoords.xy;\n\t\tm.Roughness = 1;\n\t\tm.Metalness = 0;\n\t\tm.AmbientOcclusion = 1;\n\t\tm.TintMask = 1;\n\t\tm.Transmission = 0;\n" );
-			res.Notes.Add( "forward pass: the game shader lights the surface itself; only colour and alpha are reproduced, s&box lights the result (Roughness 1, flat vertex normal)" );
 		}
 		if ( m.Nm.TexNames.Count == 0 && em.TexDecls.Count == 0 ) { }
 
 		// graph flags
-		var flags = GenGraphFlags( m.Graph );
+		var flags = GenGraphFlags( index, m.Graph );
 		if ( flags.TwoSided ) features.Add( "F_RENDER_BACKFACES" );
 
 		// prologue
@@ -190,6 +217,13 @@ internal static class ShaderTextWriter
 		if ( em.Need.Contains( "bitangent" ) ) pro.Append( "\t\tfloat3 vBitangentRed = Tw3ToRed( i.vTangentVWs );\n" );
 		if ( em.Need.Contains( "viewz" ) ) pro.Append( "\t\tfloat flViewZ = Depth::Linearize( Depth::Normalize( i.vPositionSs.z ), i.vPositionSs.xy ) * 0.0254;\n" );
 		if ( em.UsesSceneZ ) pro.Append( "\t\tfloat flSceneZ = Depth::GetLinear( i.vPositionSs.xy ) * 0.0254;\n" );
+		foreach ( var reg in em.TexDimRegs )
+		{
+			if ( m.HasDs && reg == 5 )
+				pro.Append( "\t\tuint uDimW_t5, uDimH_t5;\n\t\tg_tControl.GetDimensions( uDimW_t5, uDimH_t5 );\n" );
+			else if ( m.Nm.TexNames.TryGetValue( reg, out var tn ) )
+				pro.Append( $"\t\tuint uDimW_t{reg}, uDimH_t{reg};\n\t\tg_t_{GenSanitize( tn )}.GetDimensions( uDimW_t{reg}, uDimH_t{reg} );\n" );
+		}
 
 		string baseName = GenBaseName( m.Graph, m.Tag );
 		var shader = new StringBuilder();
@@ -203,17 +237,32 @@ internal static class ShaderTextWriter
 		shader.Append( "struct PixelInput\n{\n\t#include \"common/pixelinput.hlsl\"\n};\n\n" );
 		shader.Append( "VS\n{\n\t#include \"common/vertex.hlsl\"\n\n\tPixelInput MainVs( VertexInput v )\n\t{\n\t\tPixelInput i = ProcessVertex( v );\n\t\treturn FinalizeVertex( i );\n\t}\n}\n\n" );
 		shader.Append( "PS\n{\n" );
-		shader.Append( "\tStaticCombo( S_TRANSLUCENT, F_TRANSLUCENT, Sys( ALL ) );\n\tStaticCombo( S_ADDITIVE_BLEND, F_ADDITIVE_BLEND, Sys( ALL ) );\n\n" );
+		shader.Append( "\tStaticCombo( S_ALPHA_TEST, F_ALPHA_TEST, Sys( ALL ) );\n\tStaticCombo( S_TRANSLUCENT, F_TRANSLUCENT, Sys( ALL ) );\n\tStaticCombo( S_ADDITIVE_BLEND, F_ADDITIVE_BLEND, Sys( ALL ) );\n\tStaticCombo( S_RENDER_BACKFACES, F_RENDER_BACKFACES, Sys( ALL ) );\n\n" );
 		shader.Append( "\t#include \"common/pixel.hlsl\"\n\n" );
-		shader.Append( "\tRenderState( CullMode, F_RENDER_BACKFACES ? NONE : DEFAULT );\n\n" );
+		if ( unlitSky )
+		{
+			shader.Append( "\tRenderState( DepthWriteEnable, false );\n" );
+			shader.Append( "\tRenderState( CullMode, NONE );\n\n" );
+		}
 		shader.Append( "\tSamplerState g_sSampler0 < Filter( Anisotropic ); AddressU( WRAP ); AddressV( WRAP ); >;\n" );
 		shader.Append( "\t// Textures are sampled RAW (no sRGB decode): the game does its colour maths on the gamma value (docs/SHADER_FORMULAS.md section 1.4).\n" );
 		foreach ( var d in em.TexDecls.Values ) shader.Append( '\t' ).Append( d ).Append( '\n' );
 		shader.Append( '\n' );
 		foreach ( var d in em.InputDecls.Values ) shader.Append( '\t' ).Append( d ).Append( '\n' );
+		if ( em.ConstArrayDecls.Count > 0 )
+		{
+			shader.Append( '\n' );
+			foreach ( var d in em.ConstArrayDecls.Values ) shader.Append( '\t' ).Append( d ).Append( '\n' );
+		}
+		if ( em.HelperDecls.Count > 0 )
+		{
+			shader.Append( '\n' );
+			foreach ( var d in em.HelperDecls.Values ) shader.Append( d ).Append( '\n' );
+		}
 		shader.Append( "\n\t// The mount maps RED world axes (x, y, z) to engine (y, -x, z) and metres to inches; world-space vectors are converted back so the game's maths runs unchanged.\n" );
 		shader.Append( "\tfloat3 Tw3ToRed( float3 v ) { return float3( -v.y, v.x, v.z ); }\n\tfloat3 Tw3FromRed( float3 v ) { return float3( v.y, -v.x, v.z ); }\n\n" );
-		shader.Append( "\tfloat4 MainPs( PixelInput i ) : SV_Target0\n\t{\n\t\tMaterial m = Material::Init( i );\n" );
+		shader.Append( "\tfloat4 MainPs( PixelInput i ) : SV_Target0\n\t{\n" );
+		if ( !unlitSky ) shader.Append( "\t\tMaterial m = Material::Init( i );\n" );
 		shader.Append( pro );
 		if ( mem is not null ) shader.Append( mem.Body );
 		shader.Append( clipMask );
@@ -221,22 +270,17 @@ internal static class ShaderTextWriter
 		shader.Append( clipColour );
 		shader.Append( sb );
 		shader.Append( guarded );
-		shader.Append( "\n\t\treturn ShadingModelStandard::Shade( i, m );\n\t}\n}\n" );
+		if ( !unlitSky ) shader.Append( "\n\t\treturn ShadingModelStandard::Shade( i, m );\n" );
+		shader.Append( "\t}\n}\n" );
 
 		string text = shader.ToString();
 
-		Directory.CreateDirectory( outDir );
-		res.ShaderPath = Path.Combine( outDir, baseName + ".shader" );
-		res.ExprPath = Path.Combine( outDir, baseName + ".expr.json" );
-		File.WriteAllText( res.ShaderPath, text );
-		GenWriteJson( res.ExprPath, m, res, features, em );
 		res.Approximations.AddRange( em.Approx );
 		res.Unmapped.AddRange( em.Unmapped );
 		if ( mem is not null ) { res.Approximations.AddRange( mem.Approx ); res.Unmapped.AddRange( mem.Unmapped ); }
+		res.OpsSeen.UnionWith( em.OpsSeen );
+		if ( mem is not null ) res.OpsSeen.UnionWith( mem.OpsSeen );
 		res.Notes.Add( "ops: " + string.Join( " ", res.OpsSeen ) );
-		var colourGate = keptIdx.Select( i => (Idx: i, Ssa: i < m.DiscardIds.Count ? m.DiscardIds[i] : -1) ).ToList();
-		var maskGate = m.Mask is null ? new List<(int Idx, int Ssa)>() : maskIdx.Select( i => (Idx: i, Ssa: i < m.Mask.DiscardIds.Count ? m.Mask.DiscardIds[i] : -1) ).ToList();
-		res.Check = GenSelfCheck( m, res.ExprPath, colourGate, maskGate, out res.CheckErr );
 		if ( !gbuf )
 		{
 			res.AlphaExact = !GenLeavesApproximate( m, new[] { t0.W[3]! } );
@@ -244,5 +288,28 @@ internal static class ShaderTextWriter
 			res.Notes.Add( $"alpha expression exact: {res.AlphaExact}; colour expression exact: {res.ColourExact}" );
 		}
 		res.Status = em.Approx.Count == 0 && ( mem is null || mem.Approx.Count == 0 ) ? "complete" : "partial";
+		emitterOut = em;
+		featuresOut = features;
+		keptIdxOut = keptIdx;
+		maskIdxOut = maskIdx;
+		return text;
 	}
+
+#if !TW3_MOUNT
+	internal static void GenEmit( ShaderModel m, GenResult res, string outDir )
+	{
+		var text = GenEmitSource( m, genIndex, res, out var em, out var features, out var keptIdx, out var maskIdx );
+		if ( text is null || em is null ) return;
+
+		string baseName = GenBaseName( m.Graph, m.Tag );
+		Directory.CreateDirectory( outDir );
+		res.ShaderPath = Path.Combine( outDir, baseName + ".shader" );
+		res.ExprPath = Path.Combine( outDir, baseName + ".expr.json" );
+		File.WriteAllText( res.ShaderPath, text );
+		GenWriteJson( res.ExprPath, m, res, features, em );
+		var colourGate = keptIdx.Select( i => (Idx: i, Ssa: i < m.DiscardIds.Count ? m.DiscardIds[i] : -1) ).ToList();
+		var maskGate = m.Mask is null ? new List<(int Idx, int Ssa)>() : maskIdx.Select( i => (Idx: i, Ssa: i < m.Mask.DiscardIds.Count ? m.Mask.DiscardIds[i] : -1) ).ToList();
+		res.Check = GenSelfCheck( m, res.ExprPath, colourGate, maskGate, out res.CheckErr );
+	}
+#endif
 }

@@ -29,6 +29,7 @@ static class ShaderMetaProbe
 
 	public sealed class Cache
 	{
+		public string FilePath = CachePath;
 		public Dictionary<ulong, (long Offset, uint Usize, uint Csize)> Entries = new();
 		public long EntryEnd;
 		public byte[] Region = Array.Empty<byte>();
@@ -37,10 +38,11 @@ static class ShaderMetaProbe
 		public string Stop = "";
 	}
 
-	public static Cache Load()
+	public static Cache Load( string? cachePath = null )
 	{
-		var c = new Cache();
-		using var fs = File.OpenRead( CachePath );
+		var path = string.IsNullOrWhiteSpace( cachePath ) ? CachePath : cachePath;
+		var c = new Cache { FilePath = path };
+		using var fs = new FileStream( path, FileMode.Open, FileAccess.Read, FileShare.Read );
 		long pos = 0;
 		var h = new byte[17];
 		while ( pos + 17 <= fs.Length )

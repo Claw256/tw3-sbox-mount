@@ -34,6 +34,7 @@ internal sealed class IrFunction
 	public Dictionary<string, List<string>> Succ = new();
 	public List<string> In = new();              // input signature element names (name+index), by element row
 	public List<(string Name, int Index)> Out = new();
+	public Dictionary<string, double[]> ConstArrays = new(); // global constant LUT arrays (e.g. @scales, @slopeThresholds)
 	public string Text = "";
 }
 
@@ -85,7 +86,26 @@ internal static class DxilReader
 		for ( int n = 0; n < lines.Length; n++ )
 		{
 			var line = lines[n].TrimEnd( '\r' );
-			if ( !inFn ) { if ( line.StartsWith( "define void @" + entry ) ) { inFn = true; f.Order.Add( "0" ); f.Blocks["0"] = new(); } continue; }
+			if ( !inFn )
+			{
+				if ( line.StartsWith( "@" ) )
+				{
+					var am = Regex.Match( line, @"^@(?:""\\01\?)?(\w+)[^=]*=\s*(?:internal\s+)?(?:unnamed_addr\s+)?constant\s+\[(\d+)\s+x\s+(float|i32)\]\s*\[([^\]]+)\]" );
+					if ( am.Success )
+					{
+						var aname = am.Groups[1].Value;
+						char aty = am.Groups[3].Value == "float" ? 'f' : 'i';
+						var elems = am.Groups[4].Value.Split( ',' )
+							.Select( e => e.Trim().Split( ' ', StringSplitOptions.RemoveEmptyEntries ) )
+							.Where( parts => parts.Length >= 2 )
+							.Select( parts => ParseLit( parts[^1], aty ) )
+							.ToArray();
+						if ( elems.Length > 0 ) f.ConstArrays[aname] = elems;
+					}
+				}
+				if ( line.StartsWith( "define void @" + entry ) ) { inFn = true; f.Order.Add( "0" ); f.Blocks["0"] = new(); }
+				continue;
+			}
 			if ( line.StartsWith( "}" ) ) break;
 			var lm = Regex.Match( line, @"^; <label>:(\d+)" );
 			if ( lm.Success ) { blk = lm.Groups[1].Value; f.Order.Add( blk ); f.Blocks[blk] = new(); continue; }
@@ -229,25 +249,54 @@ internal static class DxilReader
 
 	internal static string Hex( ulong v ) => Convert.ToHexString( BitConverter.GetBytes( v ) ).ToLowerInvariant();
 
-	internal static string DisassemblePs( ShaderMetaProbe.Cache c, ulong key )
+	internal static string DisassemblePs( ShaderMetaProbe.Cache c, ulong key, string? tw3Root = null, bool useDiskCache = true )
 	{
-		var dir = Path.Combine( Scratch, "alpha_cache" );
-		Directory.CreateDirectory( dir );
-		var ll = Path.Combine( dir, Hex( key ) + ".ll" );
-		if ( File.Exists( ll ) && new FileInfo( ll ).Length > 100 ) return File.ReadAllText( ll );
+		string? ll = null;
+		string? dir = null;
+		if ( useDiskCache )
+		{
+			dir = Path.Combine( Scratch, "alpha_cache" );
+			Directory.CreateDirectory( dir );
+			ll = Path.Combine( dir, Hex( key ) + ".ll" );
+			if ( File.Exists( ll ) && new FileInfo( ll ).Length > 100 ) return File.ReadAllText( ll );
+		}
+
 		byte[]? blob;
-		using ( var fs = File.OpenRead( CachePath ) ) blob = c.Entries.TryGetValue( key, out var e ) ? ShaderMetaProbe.ReadBlob( fs, e ) : null;
+		var cacheFile = string.IsNullOrWhiteSpace( c.FilePath ) ? CachePath : c.FilePath;
+		using ( var fs = new FileStream( cacheFile, FileMode.Open, FileAccess.Read, FileShare.Read ) )
+			blob = c.Entries.TryGetValue( key, out var e ) ? ShaderMetaProbe.ReadBlob( fs, e ) : null;
 		if ( blob is null ) throw new InvalidDataException( "shader " + Hex( key ) + " missing or a stub" );
-		var dxbc = Path.Combine( dir, Hex( key ) + ".dxbc" );
+
+		// Prefer in-process dxcompiler.dll via IDxcCompiler3::Disassemble (zero subprocesses, zero temp files).
+		var text = Tw3.ShaderGen.DxcDisassembler.Disassemble( blob, tw3Root );
+		if ( text is { Length: >= 100 } )
+		{
+			if ( ll is not null ) File.WriteAllText( ll, text );
+			return text;
+		}
+
+		// Fallback to dxc.exe CLI when dxcompiler.dll is unavailable.
+		if ( !File.Exists( Dxc ) )
+			throw new InvalidDataException( $"Failed to disassemble shader {Hex( key )}: DxcDisassembler unavailable and dxc.exe not found at {Dxc}" );
+
+		dir ??= Path.Combine( Path.GetTempPath(), "tw3_dxil_fallback" );
+		Directory.CreateDirectory( dir );
+		var dxbc = Path.Combine( dir, $"{Hex( key )}_{Environment.CurrentManagedThreadId}.dxbc" );
 		File.WriteAllBytes( dxbc, blob );
-		var psi = new ProcessStartInfo( Dxc, $"-dumpbin \"{dxbc}\"" ) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
-		using var p = Process.Start( psi )!;
-		var errTask = p.StandardError.ReadToEndAsync();
-		var text = p.StandardOutput.ReadToEnd();
-		p.WaitForExit();
-		if ( text.Length < 100 ) throw new InvalidDataException( "dxc failed: " + errTask.Result );
-		File.WriteAllText( ll, text );
-		File.Delete( dxbc );
-		return text;
+		try
+		{
+			var psi = new ProcessStartInfo( Dxc, $"-dumpbin \"{dxbc}\"" ) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
+			using var p = Process.Start( psi )!;
+			var errTask = p.StandardError.ReadToEndAsync();
+			text = p.StandardOutput.ReadToEnd();
+			p.WaitForExit();
+			if ( text.Length < 100 ) throw new InvalidDataException( "dxc failed: " + errTask.Result );
+			if ( ll is not null ) File.WriteAllText( ll, text );
+			return text;
+		}
+		finally
+		{
+			try { File.Delete( dxbc ); } catch { }
+		}
 	}
 }
