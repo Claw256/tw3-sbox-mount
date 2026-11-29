@@ -29,10 +29,10 @@ static class SkyMaterialData
 		Add( context, "materials/water/water_flow", @"fx\environment\rivers\water_shader_flow.w2mg", 0x21u, translucent: true, twoSided: false );
 
 		// Sky & cloud materials
-		Add( context, "materials/sky/sky_layered", @"environment\shaders\special\sky_layered.w2mg", 0x21u, translucent: true, twoSided: true,
+		Add( context, "materials/sky/sky_layered", @"environment\shaders\special\sky_layered.w2mg", 0x21u, translucent: false, twoSided: true,
 			defaultTextures: new Dictionary<string, string>
 			{
-				["g_t_stars_cube"] = "environment/skyboxes/textures/stars_cube.xbm",
+				["g_t_stars_cube"] = "fx/textures/cloud/stars_cubemap/stars2.w2cube",
 			} );
 
 		Add( context, "materials/sky/cloud_layer_thin", @"fx\environment\cloud\cloud_layer_thin.w2mg", 0x21u, translucent: true, twoSided: true );

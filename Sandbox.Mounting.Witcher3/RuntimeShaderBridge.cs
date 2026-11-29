@@ -13,7 +13,7 @@ public sealed class RuntimeShaderBridge : IDisposable
 	static readonly Sandbox.Diagnostics.Logger Log = new( "witcher3.shaders" );
 
 	/// <summary>Bump whenever ShaderGen's HLSL output changes so persisted <c>.shader_c</c> caches recompile automatically.</summary>
-	const string GeneratorVersion = "tw3gen-v2";
+	const string GeneratorVersion = "tw3gen-v3";
 
 	/// <summary>Standard fallback PBR graph (GBuffer pass, tag 0x25).</summary>
 	public const string FallbackPbrGraph = @"engine\materials\graphs\pbr_std.w2mg";
@@ -87,7 +87,8 @@ public sealed class RuntimeShaderBridge : IDisposable
 		var dsKey = rec.Keys.Length > 4 ? rec.Keys[4] : 0UL;
 		var maskRec = FindRecord( recs, 0x4023u );
 		var maskPsKey = maskRec?.Keys[1] ?? 0UL;
-		var versionStamp = $"{GeneratorVersion}:{Hex( rec.Keys[1] )}:{Hex( rec.Keys[0] )}:{Hex( dsKey )}:{Hex( maskPsKey )}";
+		var skySuffix = norm.Contains( "sky_layered", StringComparison.OrdinalIgnoreCase ) ? ":skyv2" : string.Empty;
+		var versionStamp = $"{GeneratorVersion}:{Hex( rec.Keys[1] )}:{Hex( rec.Keys[0] )}:{Hex( dsKey )}:{Hex( maskPsKey )}{skySuffix}";
 
 		var cache = _cache;
 		var index = _mount.Index;

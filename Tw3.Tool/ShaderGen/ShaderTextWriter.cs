@@ -64,7 +64,12 @@ internal static class ShaderTextWriter
 		var t1 = tg.FirstOrDefault( t => t.Name == "SV_Target1" );
 		if ( t0 is null ) { res.Status = "failed"; res.Error = "pixel shader writes no SV_Target0 (depth / shadow permutation)"; return null; }
 		bool gbuf = fam == 5 && t1 is not null && tg.Count >= 3 && t0.W[0] is not null && t1.W[0] is not null && t1.W[3] is not null;
+		// Skin, hair, and eye graphs (pbr_skin, pbr_hair, pbr_hair_moving, pbr_eye) are forward-lit in REDengine:
+		// their 0x25 GBuffer pass only writes best-fit world normal to SV_Target0, (0, 0, 0, materialId) to SV_Target1, and velocity to SV_Target2.
+		static bool IsZeroConst( ExprNode? n ) => n is not null && n.K == "c" && n.V == 0.0;
+		bool normalOnlyGbuf = gbuf && IsZeroConst( t1!.W[0] ) && IsZeroConst( t1.W[1] ) && IsZeroConst( t1.W[2] );
 		bool unlitSky = !gbuf && IsUnlitSkyGraph( m.Graph );
+		bool isSkyBox = unlitSky && m.Graph.Replace( '\\', '/' ).Contains( "sky_layered", StringComparison.OrdinalIgnoreCase );
 		bool additive = m.Mode == "RBM_Addtive";
 		bool blend = m.Mode == "RBM_AlphaBlend" || additive;
 		if ( !gbuf && fam != 1 ) { res.Status = "failed"; res.Error = $"tag 0x{m.Tag:X}: neither a GBuffer (low nibble 5, three targets) nor a forward (low nibble 1) permutation"; return null; }
@@ -93,9 +98,17 @@ internal static class ShaderTextWriter
 		List<ExprNode> rgb = new(), strict = new();
 		if ( gbuf )
 		{
-			for ( int k = 0; k < 3; k++ ) { roots.Add( t0.W[k]! ); strict.Add( t0.W[k]! ); }
-			for ( int k = 0; k < 3; k++ ) roots.Add( t1!.W[k]! );
-			roots.Add( t1!.W[3]! ); strict.Add( t1.W[3]! );
+			if ( normalOnlyGbuf )
+			{
+				for ( int k = 0; k < 3; k++ ) roots.Add( t0.W[k]! );
+				if ( t0.W[3] is not null ) { roots.Add( t0.W[3]! ); strict.Add( t0.W[3]! ); }
+			}
+			else
+			{
+				for ( int k = 0; k < 3; k++ ) { roots.Add( t0.W[k]! ); strict.Add( t0.W[k]! ); }
+				for ( int k = 0; k < 3; k++ ) roots.Add( t1!.W[k]! );
+				roots.Add( t1!.W[3]! ); strict.Add( t1.W[3]! );
+			}
 		}
 		else
 		{
@@ -139,7 +152,33 @@ internal static class ShaderTextWriter
 			clipMask.Append( "\t\t#endif\n" );
 		}
 
-		if ( gbuf )
+		if ( normalOnlyGbuf )
+		{
+			var diffuse = m.Nm.TexNames.Values.FirstOrDefault( v => v.Equals( "Diffuse", StringComparison.OrdinalIgnoreCase ) )
+				?? m.Params.Keys.FirstOrDefault( k => m.Params[k].Kind == 't' && k.Equals( "Diffuse", StringComparison.OrdinalIgnoreCase ) )
+				?? m.Nm.TexNames.Values.FirstOrDefault( v => v.Contains( "diffuse", StringComparison.OrdinalIgnoreCase ) || v.Contains( "color", StringComparison.OrdinalIgnoreCase ) )
+				?? m.Params.Keys.FirstOrDefault( k => m.Params[k].Kind == 't' && ( k.Contains( "diffuse", StringComparison.OrdinalIgnoreCase ) || k.Contains( "color", StringComparison.OrdinalIgnoreCase ) ) );
+			string albedoExpr = "float3( 0.5, 0.5, 0.5 )";
+			if ( diffuse is not null )
+			{
+				var san = GenSanitize( diffuse );
+				albedoExpr = $"Tex2DS( g_t_{san}, g_sSampler0, i.vTextureCoords.xy ).rgb";
+				if ( !em.TexDecls.ContainsKey( "g_t_" + san ) )
+					em.TexDecls["g_t_" + san] = $"CreateInputTexture2D( Tw3_{san}, Linear, 8, \"None\", \"_color\", \",0/,0/0\", Default4( 0.50, 0.50, 0.50, 1.00 ) );\n\tTexture2D g_t_{san} < Channel( RGBA, Box( Tw3_{san} ), Linear ); OutputFormat( DXT5 ); SrgbRead( false ); >;";
+			}
+			res.Notes.Add( "normal-only GBuffer pass (skin/hair/eye): RT1.xyz is (0,0,0) and RT0.xyz is the best-fit world normal -> m.Normal; Albedo sampled from '" + ( diffuse ?? "none (grey 0.5)" ) + "' (pow 2.2); Roughness from RT0.w (fallback 0.5)" );
+			sb.Append( $"\t\tfloat3 vAlbedoGamma = {albedoExpr};\n" );
+			sb.Append( "\t\t// RT0.xyz is best-fit encoded ( 0.5 * n / max|n| * LUT + 0.5 ): the LUT only scales the vector, the direction is what matters\n" );
+			sb.Append( $"\t\tfloat3 vNormalRed = float3( {E( t0.W[0]! )}, {E( t0.W[1]! )}, {E( t0.W[2]! )} ) * 2.0 - 1.0;\n" );
+			sb.Append( $"\t\tfloat flRoughness = {( t0.W[3] is not null ? E( t0.W[3]! ) : "0.5" )};\n" );
+			sb.Append( "\t\tfloat3 vNormalWsOut = Tw3FromRed( vNormalRed );\n" );
+			guarded.Append( "\t\tm.Albedo = pow( saturate( vAlbedoGamma ), 2.2 );\n" );
+			guarded.Append( "\t\tm.Normal = vNormalWsOut / max( length( vNormalWsOut ), 0.00001 );\n" );
+			guarded.Append( "\t\tm.TextureCoords = i.vTextureCoords.xy;\n" );
+			guarded.Append( "\t\tm.Roughness = saturate( flRoughness );\n" );
+			guarded.Append( "\t\tm.Metalness = 0;\n\t\tm.AmbientOcclusion = 1;\n\t\tm.TintMask = 1;\n\t\tm.Opacity = 1;\n\t\tm.Emission = 0;\n\t\tm.Transmission = 0;\n" );
+		}
+		else if ( gbuf )
 		{
 			res.Notes.Add( "GBuffer pass: RT0.rgb -> Albedo (pow 2.2); RT1.xyz -> m.Normal (the traced expression already applies the tangent frame, so it is a world normal in the RED frame, taken back to the engine axes); RT1.w is the game lighting pass's ROUGHNESS (docs/SHADER_LIGHTING.md, verified against the game's lighting shader) -> m.Roughness = saturate( RT1.w ); RT0.w translucency and RT2 specular colour have no s&box equivalent (ignored); RT3 velocity ignored" );
 			sb.Append( $"\t\tfloat3 vAlbedoGamma = float3( {E( t0.W[0]! )}, {E( t0.W[1]! )}, {E( t0.W[2]! )} );\n" );
@@ -235,11 +274,26 @@ internal static class ShaderTextWriter
 		shader.Append( "COMMON\n{\n\t#include \"common/shared.hlsl\"\n}\n\n" );
 		shader.Append( "struct VertexInput\n{\n\t#include \"common/vertexinput.hlsl\"\n};\n\n" );
 		shader.Append( "struct PixelInput\n{\n\t#include \"common/pixelinput.hlsl\"\n};\n\n" );
-		shader.Append( "VS\n{\n\t#include \"common/vertex.hlsl\"\n\n\tPixelInput MainVs( VertexInput v )\n\t{\n\t\tPixelInput i = ProcessVertex( v );\n\t\treturn FinalizeVertex( i );\n\t}\n}\n\n" );
+		if ( isSkyBox )
+		{
+			shader.Append( "VS\n{\n\t#include \"common/vertex.hlsl\"\n\n\tPixelInput MainVs( VertexInput v )\n\t{\n\t\tPixelInput i = ProcessVertex( v );\n\t\tfloat flSkyboxScale = g_flNearPlane + g_flFarPlane;\n\t\tfloat3 vPositionWs = g_vCameraPositionWs.xyz + v.vPositionOs.xyz * flSkyboxScale;\n\t\ti.vPositionPs = Position3WsToPs( vPositionWs );\n\t\ti.vPositionWs = vPositionWs;\n\t\treturn FinalizeVertex( i );\n\t}\n}\n\n" );
+		}
+		else
+		{
+			shader.Append( "VS\n{\n\t#include \"common/vertex.hlsl\"\n\n\tPixelInput MainVs( VertexInput v )\n\t{\n\t\tPixelInput i = ProcessVertex( v );\n\t\treturn FinalizeVertex( i );\n\t}\n}\n\n" );
+		}
 		shader.Append( "PS\n{\n" );
 		shader.Append( "\tStaticCombo( S_ALPHA_TEST, F_ALPHA_TEST, Sys( ALL ) );\n\tStaticCombo( S_TRANSLUCENT, F_TRANSLUCENT, Sys( ALL ) );\n\tStaticCombo( S_ADDITIVE_BLEND, F_ADDITIVE_BLEND, Sys( ALL ) );\n\tStaticCombo( S_RENDER_BACKFACES, F_RENDER_BACKFACES, Sys( ALL ) );\n\n" );
 		shader.Append( "\t#include \"common/pixel.hlsl\"\n\n" );
-		if ( unlitSky )
+		if ( isSkyBox )
+		{
+			shader.Append( "\tRenderState( DepthWriteEnable, false );\n" );
+			shader.Append( "\tRenderState( DepthEnable, true );\n" );
+			shader.Append( "\tRenderState( DepthFunc, GREATER_EQUAL );\n" );
+			shader.Append( "\tRenderState( CullMode, NONE );\n" );
+			shader.Append( "\tBoolAttribute( sky, true );\n\n" );
+		}
+		else if ( unlitSky )
 		{
 			shader.Append( "\tRenderState( DepthWriteEnable, false );\n" );
 			shader.Append( "\tRenderState( CullMode, NONE );\n\n" );

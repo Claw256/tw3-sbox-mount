@@ -332,7 +332,10 @@ public class Witcher3Mount : BaseGameMount
 
 		// Clip data per animation set: mount://witcher3/clips/<set>.clips, binary (docs\CLIPDATA.md).
 		if ( Has( groups, "anim" ) )
+		{
 			ClipDataLoader.Register( context, _index );
+			NativeAnimLoader.Register( context, this );
+		}
 
 		_activeInstance = this;
 		IsMounted = true;
@@ -559,6 +562,7 @@ public class Witcher3Mount : BaseGameMount
 		_shaders = null;
 
 		_rigs = null;
+		NativeAnimLoader.ClearCaches();
 		_worldFiles = null;
 		_terrains.Clear();
 		_groundArrays.Clear();

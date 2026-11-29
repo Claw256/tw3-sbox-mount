@@ -11,8 +11,10 @@ namespace Sandbox.Mounting.Witcher3;
 public sealed class RuntimeShaderCache : IDisposable
 {
 	static readonly Sandbox.Diagnostics.Logger Log = new( "witcher3.shaders" );
+	static readonly TimeSpan CompileTimeout = TimeSpan.FromSeconds( 45 );
 
 	readonly ConcurrentDictionary<string, Task<Shader?>> _tasks = new( StringComparer.OrdinalIgnoreCase );
+	readonly SemaphoreSlim _compileGate = new( 1, 1 );
 	readonly string _cacheDir;
 	readonly bool _isMountedAssetCache;
 	readonly string? _sboxRoot;
@@ -90,6 +92,14 @@ public sealed class RuntimeShaderCache : IDisposable
 	{
 		var cachedShaderFile = Path.Combine( _cacheDir, $"{name}.shader_c" );
 		var stampFile = Path.Combine( _cacheDir, $"{name}.stamp" );
+		var failedFile = Path.Combine( _cacheDir, $"{name}.failed" );
+
+		// 0. Fast-fail if this exact shader+version previously failed or timed out
+		if ( HasValidFailedSentinel( failedFile, versionStamp ) )
+		{
+			Interlocked.Increment( ref _failedCount );
+			return null;
+		}
 
 		// 1. Fast path: persisted .shader_c with matching version stamp in mounted Assets/shaders/witcher3/cache
 		if ( _isMountedAssetCache && HasValidDiskCache( cachedShaderFile, stampFile, versionStamp ) )
@@ -121,6 +131,7 @@ public sealed class RuntimeShaderCache : IDisposable
 		catch ( Exception ex )
 		{
 			Interlocked.Increment( ref _failedCount );
+			WriteFailedSentinel( failedFile, versionStamp, $"HLSL generation failed: {ex.Message}" );
 			Log.Warning( $"HLSL generation failed for '{name}': {ex.Message}" );
 			return null;
 		}
@@ -128,27 +139,51 @@ public sealed class RuntimeShaderCache : IDisposable
 		if ( string.IsNullOrWhiteSpace( hlsl ) )
 		{
 			Interlocked.Increment( ref _failedCount );
+			WriteFailedSentinel( failedFile, versionStamp, "empty HLSL source" );
 			Log.Warning( $"HLSL generator returned empty source for '{name}'" );
 			return null;
 		}
 
-		// 3. Compile on the main thread (Shader.CompileAsync asserts main thread)
+		// 3. Compile on the main thread (serialized so vfx_vulkan isn't hammered concurrently, bounded by CompileTimeout)
+		await _compileGate.WaitAsync().ConfigureAwait( false );
 		try
 		{
 			if ( !ThreadSafe.IsMainThread )
 				await GameTask.MainThread();
 
-			var compiled = await Shader.CompileAsync( name, hlsl );
+			using var cts = new CancellationTokenSource( CompileTimeout );
+			var compileTask = Shader.CompileAsync( name, hlsl, cts.Token );
+			var completed = await Task.WhenAny( compileTask, Task.Delay( CompileTimeout ) );
+			if ( completed != compileTask )
+			{
+				cts.Cancel();
+				_ = compileTask.ContinueWith( t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted );
+				Interlocked.Increment( ref _failedCount );
+				WriteFailedSentinel( failedFile, versionStamp, $"timed out after {CompileTimeout.TotalSeconds:0}s" );
+				Log.Warning( $"Shader compile timed out after {CompileTimeout.TotalSeconds:0}s for '{name}'; falling back." );
+				return null;
+			}
+
+			var compiled = await compileTask;
 			if ( compiled is not { IsValid: true } )
 			{
 				Interlocked.Increment( ref _failedCount );
+				WriteFailedSentinel( failedFile, versionStamp, "invalid/null shader result" );
 				Log.Warning( $"Shader.CompileAsync returned invalid/null shader for '{name}'" );
 				return null;
 			}
 
 			Interlocked.Increment( ref _compiledCount );
+			DeleteFailedSentinel( failedFile );
 			PersistCompiledShader( name, cachedShaderFile, stampFile, versionStamp );
 			return compiled;
+		}
+		catch ( OperationCanceledException )
+		{
+			Interlocked.Increment( ref _failedCount );
+			WriteFailedSentinel( failedFile, versionStamp, $"timed out after {CompileTimeout.TotalSeconds:0}s" );
+			Log.Warning( $"Shader compile cancelled/timed out after {CompileTimeout.TotalSeconds:0}s for '{name}'; falling back." );
+			return null;
 		}
 		catch ( ShaderCompileException ex )
 		{
@@ -156,15 +191,57 @@ public sealed class RuntimeShaderCache : IDisposable
 			var detail = ex.Errors is { Count: > 0 }
 				? string.Join( Environment.NewLine, ex.Errors.Take( 6 ) )
 				: ex.Message;
+			WriteFailedSentinel( failedFile, versionStamp, detail );
 			Log.Warning( $"Shader compile failed for '{name}': {detail}" );
 			return null;
 		}
 		catch ( Exception ex )
 		{
 			Interlocked.Increment( ref _failedCount );
+			WriteFailedSentinel( failedFile, versionStamp, ex.Message );
 			Log.Warning( $"Unexpected error compiling shader '{name}': {ex.Message}" );
 			return null;
 		}
+		finally
+		{
+			_compileGate.Release();
+		}
+	}
+
+	static bool HasValidFailedSentinel( string failedFile, string versionStamp )
+	{
+		try
+		{
+			if ( !File.Exists( failedFile ) )
+				return false;
+
+			var firstLine = File.ReadLines( failedFile ).FirstOrDefault()?.Trim() ?? string.Empty;
+			return string.Equals( firstLine, versionStamp.Trim(), StringComparison.Ordinal );
+		}
+		catch
+		{
+			return false;
+		}
+	}
+
+	void WriteFailedSentinel( string failedFile, string versionStamp, string reason )
+	{
+		try
+		{
+			System.IO.Directory.CreateDirectory( _cacheDir );
+			File.WriteAllText( failedFile, $"{versionStamp.Trim()}{Environment.NewLine}{reason}" );
+		}
+		catch { }
+	}
+
+	static void DeleteFailedSentinel( string failedFile )
+	{
+		try
+		{
+			if ( File.Exists( failedFile ) )
+				File.Delete( failedFile );
+		}
+		catch { }
 	}
 
 	static bool HasValidDiskCache( string cachedShaderFile, string stampFile, string versionStamp )
