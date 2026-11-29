@@ -213,6 +213,17 @@ public static class NpcExport
 		var pointTypes = new HashSet<string> { "CSpawnPointComponent", "CWayPointComponent", "CWanderPointComponent", "CActionPointComponent" };
 		foreach ( var (lp, layer, file) in w.Layers )
 		{
+			// Pre-index point component chunks by ParentId once per layer: O(C) instead of O(E * C).
+			Dictionary<uint, List<int>>? pointsByParent = null;
+			for ( var i = 0; i < file.Chunks.Count; i++ )
+			{
+				var c = file.Chunks[i];
+				if ( c.ParentId == 0 || !pointTypes.Contains( c.TypeName ) ) continue;
+				pointsByParent ??= new Dictionary<uint, List<int>>();
+				if ( !pointsByParent.TryGetValue( c.ParentId, out var list ) ) pointsByParent[c.ParentId] = list = [];
+				list.Add( i );
+			}
+
 			foreach ( var e in layer.Entities )
 			{
 				var entityMatrix = Matrix( e.Transform );
@@ -220,18 +231,20 @@ public static class NpcExport
 				if ( e.Template is not null ) w.DirectEntities.Add( (lp, e) );
 
 				// Point components of the entity (parent id = entity chunk id) first, so a point of the same entity keeps the component's kind.
-				for ( var i = 0; i < file.Chunks.Count; i++ )
+				if ( pointsByParent is not null && pointsByParent.TryGetValue( (uint)(e.ChunkIndex + 1), out var pointChunks ) )
 				{
-					var c = file.Chunks[i];
-					if ( c.ParentId != e.ChunkIndex + 1 || !pointTypes.Contains( c.TypeName ) ) continue;
-					var s = Read( file, i );
-					if ( s is null ) continue;
-					var local = Matrix( ReadTransform( s ) );
-					var m = RedTransform.Combine( local, entityMatrix );
-					string? job = null;
-					if ( c.TypeName == "CActionPointComponent" ) job = ImportOrText( file, s.Get( "jobTreeRes" ) );
-					foreach ( var t in Texts( s, "tags" ) )
-						AddPoint( w, t, new Point( lp, c.TypeName, e.Template ?? entityName, m, job ) );
+					foreach ( var i in pointChunks )
+					{
+						var c = file.Chunks[i];
+						var s = Read( file, i );
+						if ( s is null ) continue;
+						var local = Matrix( ReadTransform( s ) );
+						var m = RedTransform.Combine( local, entityMatrix );
+						string? job = null;
+						if ( c.TypeName == "CActionPointComponent" ) job = ImportOrText( file, s.Get( "jobTreeRes" ) );
+						foreach ( var t in Texts( s, "tags" ) )
+							AddPoint( w, t, new Point( lp, c.TypeName, e.Template ?? entityName, m, job ) );
+					}
 				}
 
 				foreach ( var t in e.Tags )
@@ -301,10 +314,243 @@ public static class NpcExport
 	sealed record TemplateInfo( string? Rig, string ComponentType, bool RigParses, bool Character, bool PrefabReady, int Parts, int AnimSets, string? BodySet, int Appearances );
 
 
+	static readonly string[] NonCharacterPrefixes =
+	[
+		"environment/",
+		"items/",
+		"fx/",
+		"levels/",
+		"engine/",
+		"gameplay/containers/",
+		"gameplay/items/",
+		"gameplay/devices/",
+		"gameplay/focus_clues/",
+		"gameplay/globals/",
+		"gameplay/interactive/",
+		"gameplay/mechanics/",
+		"gameplay/triggers/",
+	];
+
+	static readonly string[] NonCharacterSegments =
+	[
+		"/environment/",
+		"/items/",
+		"/fx/",
+		"/levels/",
+		"/containers/",
+	];
+
+	/// <summary>Fast path filter for direct layer entities: skips obvious non-character templates (props, herbs, doors, fx, containers) before invoking <see cref="CharacterAssembler"/>.</summary>
+	static bool IsNonCharacterTemplate( string template )
+	{
+		var norm = BundleIndex.NormalizePath( template );
+		foreach ( var prefix in NonCharacterPrefixes )
+			if ( norm.StartsWith( prefix, StringComparison.OrdinalIgnoreCase ) ) return true;
+		foreach ( var segment in NonCharacterSegments )
+			if ( norm.Contains( segment, StringComparison.OrdinalIgnoreCase ) ) return true;
+		return false;
+	}
+
+	/// <summary>Fast template classifier used when diagnostic logging is disabled: resolves only the primary rig and whether any anim set matches its bone count, avoiding full <see cref="CharacterAssembler"/> (GameDefs XMLs, equipment items, appearances, and full clip decoding).</summary>
+	sealed class FastTemplateClassifier
+	{
+		readonly BundleIndex _index;
+		readonly EntityLibrary _library;
+		readonly Dictionary<string, TemplateInfo> _cache = new( StringComparer.OrdinalIgnoreCase );
+		readonly Dictionary<string, int> _rigBones = new( StringComparer.OrdinalIgnoreCase );
+		readonly Dictionary<string, List<(string Component, string SetPath)>> _fileAnimSets = new( StringComparer.OrdinalIgnoreCase );
+		readonly Dictionary<string, int> _animSetBones = new( StringComparer.OrdinalIgnoreCase );
+
+		public FastTemplateClassifier( BundleIndex index )
+		{
+			_index = index;
+			_library = new EntityLibrary( path =>
+			{
+				var key = BundleIndex.NormalizePath( path );
+				return index.TryGet( key, out var entry ) ? entry.Bundle.Read( entry ) : null;
+			} );
+		}
+
+		public TemplateInfo Classify( string template )
+		{
+			var key = BundleIndex.NormalizePath( template );
+			if ( _cache.TryGetValue( key, out var cached ) )
+				return cached;
+
+			var info = ClassifyCore( key );
+			_cache[key] = info;
+			return info;
+		}
+
+		static bool IsAgent( string type ) => type.Contains( "MovingAgent", StringComparison.Ordinal ) || type.Contains( "MovingPhysicalAgent", StringComparison.Ordinal );
+
+		TemplateInfo ClassifyCore( string key )
+		{
+			try
+			{
+				if ( _library.Get( key ) is null )
+					return new TemplateInfo( null, "", false, false, false, 0, 0, null, 0 );
+
+				var parts = _library.Resolve( key, null );
+				(string Name, string TypeName, string RigPath, bool HasParent)? primary = null;
+				(string Name, string TypeName, string RigPath, bool HasParent)? rootFallback = null;
+				(string Name, string TypeName, string RigPath, bool HasParent)? firstFallback = null;
+
+				foreach ( var part in parts )
+				{
+					var c = part.Component;
+					var rig = c.Skeleton();
+					if ( rig is null )
+						continue;
+
+					var entry = (c.Name, c.TypeName, BundleIndex.NormalizePath( rig ), c.TransformParentChunk >= 0);
+					if ( IsAgent( c.TypeName ) )
+					{
+						primary = entry;
+						break;
+					}
+
+					if ( rootFallback is null && !entry.Item4 )
+						rootFallback = entry;
+					firstFallback ??= entry;
+				}
+
+				primary ??= rootFallback ?? firstFallback;
+				if ( primary is not { } p )
+					return new TemplateInfo( null, "", false, false, false, 0, 0, null, 0 );
+
+				var bones = RigBoneCount( p.RigPath );
+				var character = (p.TypeName is "CMovingPhysicalAgentComponent" or "CMovingAgentComponent") && bones > 0;
+				var prefabReady = bones > 0 && HasMatchingAnimSet( key, p.Name, bones );
+				return new TemplateInfo( p.RigPath, p.TypeName, bones > 0, character, prefabReady, 0, 0, null, 0 );
+			}
+			catch ( Exception ex ) when ( ex is InvalidDataException or OutOfMemoryException or ArgumentException or IndexOutOfRangeException or InvalidCastException or KeyNotFoundException )
+			{
+				return new TemplateInfo( null, "", false, false, false, 0, 0, null, 0 );
+			}
+		}
+
+		int RigBoneCount( string rigPath )
+		{
+			if ( _rigBones.TryGetValue( rigPath, out var cached ) )
+				return cached;
+
+			var count = -1;
+			if ( _index.TryGet( rigPath, out var entry ) )
+			{
+				try { count = W2Rig.Parse( entry.Bundle.Read( entry ) ).BoneNames.Count; }
+				catch ( InvalidDataException ) { }
+			}
+
+			return _rigBones[rigPath] = count;
+		}
+
+		bool HasMatchingAnimSet( string rootTemplate, string primaryComponent, int rigBones )
+		{
+			var seenFiles = new HashSet<string>( StringComparer.OrdinalIgnoreCase );
+			var seenSets = new HashSet<string>( StringComparer.OrdinalIgnoreCase );
+			var stack = new Stack<(string Path, int Depth)>();
+			stack.Push( (rootTemplate, 0) );
+
+			while ( stack.Count > 0 )
+			{
+				var (path, depth) = stack.Pop();
+				if ( depth > 12 || !seenFiles.Add( path ) || _library.Get( path ) is not { } t )
+					continue;
+
+				foreach ( var (comp, setPath) in ReadFileAnimSets( path ) )
+				{
+					if ( comp != primaryComponent || !seenSets.Add( setPath ) )
+						continue;
+
+					if ( AnimSetBoneCount( setPath ) == rigBones )
+						return true;
+				}
+
+				for ( var i = t.Includes.Count - 1; i >= 0; i-- )
+					stack.Push( (BundleIndex.NormalizePath( t.Includes[i] ), depth + 1) );
+			}
+
+			return false;
+		}
+
+		List<(string Component, string SetPath)> ReadFileAnimSets( string path )
+		{
+			if ( _fileAnimSets.TryGetValue( path, out var cached ) )
+				return cached;
+
+			var list = new List<(string Component, string SetPath)>();
+			_fileAnimSets[path] = list;
+			if ( !_index.TryGet( path, out var entry ) )
+				return list;
+
+			try
+			{
+				var bytes = entry.Bundle.Read( entry );
+				if ( !Cr2wFile.IsCr2w( bytes ) )
+					return list;
+
+				var file = Cr2wFile.Parse( bytes );
+				for ( var i = 0; i < file.Chunks.Count; i++ )
+				{
+					var type = file.Chunks[i].TypeName;
+					if ( type is not ("CAnimAnimsetsParam" or "CAnimatedComponent" or "CMovingAgentComponent" or "CMovingPhysicalAgentComponent") )
+						continue;
+
+					var s = Read( file, i );
+					if ( s is null )
+						continue;
+
+					var animSets = s.Get<Cr2wArray>( "animationSets" )?.Items;
+					if ( animSets is not { Count: > 0 } )
+						continue;
+
+					var compName = type == "CAnimAnimsetsParam"
+						? (s.Get<Cr2wScalar>( "componentName" )?.Text ?? "")
+						: (s.Get<Cr2wScalar>( "name" )?.Text ?? "");
+
+					foreach ( var h in animSets )
+						if ( ImportOrText( file, h ) is { Length: > 0 } p )
+							list.Add( (compName, BundleIndex.NormalizePath( p )) );
+				}
+			}
+			catch ( Exception ex ) when ( ex is InvalidDataException or ArgumentOutOfRangeException or IndexOutOfRangeException ) { }
+
+			return list;
+		}
+
+		int AnimSetBoneCount( string setPath )
+		{
+			if ( _animSetBones.TryGetValue( setPath, out var cached ) )
+				return cached;
+
+			var count = -1;
+			if ( _index.TryGet( setPath, out var entry ) )
+			{
+				try
+				{
+					var set = W2Anims.Parse( entry.Bundle.Read( entry ) );
+					foreach ( var a in set.Animations )
+					{
+						if ( a.BoneCount > 0 && a.FrameCount > 0 )
+						{
+							count = a.BoneCount;
+							break;
+						}
+					}
+				}
+				catch ( Exception ex ) when ( ex is InvalidDataException or ArgumentException or IndexOutOfRangeException ) { }
+			}
+
+			return _animSetBones[setPath] = count;
+		}
+	}
+
 	static TemplateInfo Info( BundleIndex index, CharacterAssembler assembler, Dictionary<string, TemplateInfo> cache, string template )
 	{
-		if ( cache.TryGetValue( template, out var info ) ) return info;
-		var a = assembler.Assemble( template, null );
+		var key = BundleIndex.NormalizePath( template );
+		if ( cache.TryGetValue( key, out var info ) ) return info;
+		var a = assembler.Assemble( key, null );
 		if ( a is null || a.Unreadable || a.Primary is null )
 			info = new TemplateInfo( null, "", false, false, false, a?.Parts.Count ?? 0, a?.AnimSets.Count ?? 0, null, a?.Appearances.Count ?? 0 );
 		else
@@ -316,12 +562,12 @@ public static class NpcExport
 				try { bones = W2Rig.Parse( index.Read( p.RigPath ) ).BoneNames.Count; } catch ( InvalidDataException ) { }
 			}
 
-			var body = bones > 0 ? assembler.BodySetCandidates( a ).FirstOrDefault()?.Path : null;
 			var character = (p.ComponentType is "CMovingPhysicalAgentComponent" or "CMovingAgentComponent") && bones > 0;
+			var body = character ? assembler.BodySetCandidates( a ).FirstOrDefault()?.Path : null;
 			info = new TemplateInfo( p.RigPath, p.ComponentType, bones > 0, character, body is not null, a.Parts.Count, a.AnimSets.Count, body, a.Appearances.Count );
 		}
 
-		cache[template] = info;
+		cache[key] = info;
 		return info;
 	}
 
@@ -380,16 +626,21 @@ public static class NpcExport
 	public static List<NpcRecord> Build( BundleIndex index, string worldPath, string prefix, TextWriter log )
 	{
 		var w = Census( index, worldPath, prefix );
-		var assembler = new CharacterAssembler( index );
+		var logEnabled = !ReferenceEquals( log, TextWriter.Null );
+		var assembler = logEnabled ? new CharacterAssembler( index ) : null;
+		var fast = logEnabled ? null : new FastTemplateClassifier( index );
 		var infos = new Dictionary<string, TemplateInfo>( StringComparer.OrdinalIgnoreCase );
 		var records = new List<NpcRecord>();
 		var distinctTemplates = new HashSet<string>( StringComparer.OrdinalIgnoreCase );
+
+		TemplateInfo GetInfo( string template ) => fast is not null ? fast.Classify( template ) : Info( index, assembler!, infos, template );
 
 		// 1. Entities placed in the layers with a template that is a character (moving agent with a readable skeleton).
 		int directCharacters = 0, directRigged = 0;
 		foreach ( var (lp, e) in w.DirectEntities )
 		{
-			var info = Info( index, assembler, infos, e.Template! );
+			if ( IsNonCharacterTemplate( e.Template! ) ) continue;
+			var info = GetInfo( e.Template! );
 			if ( info.Rig is not null ) directRigged++;
 			if ( !info.Character ) continue;
 			directCharacters++;
@@ -409,7 +660,7 @@ public static class NpcExport
 		foreach ( var (lp, community, tree, sp) in w.Spawns )
 		{
 			Bump( creatureTemplates, sp.Template );
-			var info = Info( index, assembler, infos, sp.Template );
+			var info = GetInfo( sp.Template );
 			if ( !treesPerTemplate.TryGetValue( sp.Template, out var trees ) ) treesPerTemplate[sp.Template] = trees = [];
 			trees.Add( tree );
 			var points = sp.Tags.SelectMany( t => w.PointsByTag.TryGetValue( t, out var l ) ? l : [] ).ToList();
@@ -427,12 +678,15 @@ public static class NpcExport
 			}
 		}
 
+		if ( !logEnabled )
+			return records;
+
 		log.WriteLine( $"  spawn candidates merged as duplicates (same template, same point, another tree entry): {mergedDuplicates}" );
 
 
 		log.WriteLine( $"world {worldPath}: {w.Layers.Count} layers parsed, {w.DirectEntities.Count} entities with a template, {w.Spawns.Count} spawn tree creature entries from {w.Spawns.Select( s => s.Layer ).Distinct().Count()} layers' encounters" );
 		log.WriteLine( $"  (1) direct layer entities: {directCharacters} characters (moving agent, rig parses) of {w.DirectEntities.Count}; {directRigged} with any readable skeleton" );
-		foreach ( var g in w.DirectEntities.Select( d => (d.Entity, Info: Info( index, assembler, infos, d.Entity.Template! )) ).Where( x => x.Info.Rig is not null ).GroupBy( x => x.Info.ComponentType ) )
+		foreach ( var g in w.DirectEntities.Select( d => (d.Entity, Info: GetInfo( d.Entity.Template! )) ).Where( x => x.Info.Rig is not null ).GroupBy( x => x.Info.ComponentType ) )
 		{
 			log.WriteLine( $"      rigged direct entities via {g.Key}: {g.Count()} entities, {g.Select( x => x.Entity.Template ).Distinct().Count()} templates" );
 			foreach ( var (e, _) in g.Take( 3 ) )
@@ -443,16 +697,16 @@ public static class NpcExport
 		foreach ( var (k, n) in unmatchedTags.OrderByDescending( x => x.Value ).Take( 6 ) ) log.WriteLine( $"        no point: {n}x {k}" );
 		log.WriteLine( $"  point index: {w.PointsByTag.Count} distinct tags, {w.PointsByTag.Values.Sum( l => l.Count )} points; kinds: " + string.Join( ", ", w.PointsByTag.Values.SelectMany( l => l ).GroupBy( p => p.Kind ).OrderByDescending( g => g.Count() ).Select( g => $"{g.Key} {g.Count()}" ) ) );
 		var distinctCreatures = creatureTemplates.Keys.ToList();
-		int withRig = distinctCreatures.Count( t => Info( index, assembler, infos, t ).Rig is not null );
-		int rigParses = distinctCreatures.Count( t => Info( index, assembler, infos, t ).RigParses );
-		int prefab = distinctCreatures.Count( t => Info( index, assembler, infos, t ).PrefabReady );
-		int chars = distinctCreatures.Count( t => Info( index, assembler, infos, t ).Character );
+		int withRig = distinctCreatures.Count( t => GetInfo( t ).Rig is not null );
+		int rigParses = distinctCreatures.Count( t => GetInfo( t ).RigParses );
+		int prefab = distinctCreatures.Count( t => GetInfo( t ).PrefabReady );
+		int chars = distinctCreatures.Count( t => GetInfo( t ).Character );
 		log.WriteLine( $"  creature templates in spawn trees: {distinctCreatures.Count} distinct; with a skeleton {withRig}, rig parses {rigParses}, moving-agent character {chars}, prefab-ready (body anim set) {prefab}" );
 		log.WriteLine( $"  records: {records.Count} (direct {directCharacters}, spawn {spawnRows}); distinct templates in records {distinctTemplates.Count}" );
 		log.WriteLine( "  top templates by spawn candidates (behaviours: CBehTree imports of the trees that spawn it; job anims: CJobAction.animName of the action points it spawns at):" );
 		foreach ( var (k, n) in spawnsPerTemplate.OrderByDescending( x => x.Value ).Take( 12 ) )
 		{
-			var i = Info( index, assembler, infos, k );
+			var i = GetInfo( k );
 			log.WriteLine( $"    {n,5}  {k}  rig {i.Rig ?? "-"} ({i.ComponentType}), parts {i.Parts}, anim sets {i.AnimSets}, body {i.BodySet ?? "-"}" );
 			var behs = treesPerTemplate[k].SelectMany( t => BehTrees( w, t ) ).Distinct().Take( 4 );
 			var anims = records.Where( r => r.Template.Equals( k, StringComparison.OrdinalIgnoreCase ) ).SelectMany( r => r.IdleAnims ).Distinct().Take( 4 );
