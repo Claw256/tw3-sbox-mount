@@ -299,6 +299,10 @@ public class Witcher3Mount : BaseGameMount
 		if ( !Switch( "nochars" ) )
 			CharacterService.Register( context, _index );
 
+		// Native s&box mount weapons and combat items (BaseCombatWeapon / BaseInventoryItem / PrefabBuilder); "noweapons" leaves them out.
+		if ( Has( groups, "mesh" ) && !Switch( "noweapons" ) )
+			WeaponLoader.Register( context, this );
+
 		// Phase 1 test registration: the 220 files in xml.bundle, as plain text.
 		var xml = _index.Bundles.FirstOrDefault( b => Path.GetFileName( b.Path ).Equals( "xml.bundle", StringComparison.OrdinalIgnoreCase ) );
 		if ( xml is not null && Has( groups, "xml" ) )
@@ -337,6 +341,10 @@ public class Witcher3Mount : BaseGameMount
 			InteractablesLoader.Register( context, _index );
 			CommunityLoader.Register( context, _index );
 			NavData.Register( context, _index );
+			ParticleLoader.Register( context, _index );
+			FacialLoader.Register( context, _index, Content0Dir );
+			AnimEventsLoader.Register( context, _index );
+			SurfaceLoader.Register( context, this );
 		}
 
 		// Runtime-compiled water, sky, and cloud materials: mount://witcher3/materials/water/*, mount://witcher3/materials/sky/*.
@@ -581,6 +589,11 @@ public class Witcher3Mount : BaseGameMount
 		CommunityLoader.Shutdown();
 		NavData.Shutdown();
 		SwfLoader.Shutdown();
+		ParticleLoader.Shutdown();
+		FacialLoader.Shutdown();
+		AnimEventsLoader.Shutdown();
+		SurfaceLoader.Shutdown();
+		WeaponLoader.Shutdown();
 		_worldFiles = null;
 		_terrains.Clear();
 		_groundArrays.Clear();
