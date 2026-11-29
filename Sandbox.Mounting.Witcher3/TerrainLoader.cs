@@ -13,8 +13,8 @@ namespace Sandbox.Mounting.Witcher3;
 /// <para>
 /// Tiles with at most <see cref="MaxTileGrounds"/> (15) unique ground texture IDs build a single mesh + single material with zero overhead.
 /// Over-budget tiles (&gt;15 ground IDs — 572 tiles across 8 worlds, up to 31 IDs/tile in Novigrad) are recursively subdivided into adaptive
-/// quadtree sub-meshes (2×2, 4×4, up to 16×16) inside the same <see cref="Model"/>, each with its own compacted 15-slot control texture and
-/// <c>terrain_material_2105</c> material, keeping every draw within 32 texture slots with zero shader changes.
+/// quadtree sub-meshes (2×2 or 4×4, max 16 sub-meshes) at LOD 0 inside the same <see cref="Model"/>, each with its own compacted 15-slot control texture and
+/// <c>terrain_material_2105</c> material, keeping every draw within 32 texture slots with zero shader changes. LOD 1–3 use a single 15-slot mesh.
 /// </para>
 /// </summary>
 partial class TerrainTileLoader( BundleEntry file ) : ResourceLoader<Witcher3Mount>
@@ -25,16 +25,16 @@ partial class TerrainTileLoader( BundleEntry file ) : ResourceLoader<Witcher3Mou
 	const int FullGrid = 256;
 	const int CollisionLod = 2;
 
-	/// <summary>Maximum recursive quadtree split depth for over-budget tiles (depth 4 = 16×16 grid, leaving ≥2×2 quads per sub-mesh even at LOD 3).</summary>
-	public const int MaxSplitDepth = 4;
-	const int SplitGrid = 1 << MaxSplitDepth; // 16
+	/// <summary>Maximum recursive quadtree split depth for over-budget tiles (depth 2 = 4×4 grid, max 16 sub-meshes per over-budget tile, LOD 0 only).</summary>
+	public const int MaxSplitDepth = 2;
+	const int SplitGrid = 1 << MaxSplitDepth; // 4
 
 	[GeneratedRegex( @"^(?<dir>.*/)tile_(?<row>\d+)_x_(?<col>\d+)_res(?<res>\d+)\.w2ter$", RegexOptions.IgnoreCase )]
 	private static partial Regex TileName();
 
 	static Vector3 Engine( float x, float y, float z ) => new Vector3( y, -x, z ) * MetresToInches;
 
-	/// <summary>One adaptive quadtree region of a terrain tile in <see cref="SplitGrid"/> (0..16) coordinates.</summary>
+	/// <summary>One adaptive quadtree region of a terrain tile in <see cref="SplitGrid"/> (0..4) coordinates.</summary>
 	internal readonly record struct SubRegion( int GridX0, int GridY0, int GridSize, int DistinctGrounds, int LossySamples );
 
 	protected override async Task<object> LoadAsync()
@@ -82,7 +82,7 @@ partial class TerrainTileLoader( BundleEntry file ) : ResourceLoader<Witcher3Mou
 		var groundSlices = Slices( groundPath );
 		var normalSlices = Slices( normalPath );
 
-		// Plan adaptive quadtree regions: 1 region when <= 15 unique ground IDs (fast path), or recursive 2x2 splits when > 15.
+		// Plan adaptive quadtree regions: 1 region when <= 15 unique ground IDs (fast path), or recursive 2x2 splits when > 15 (LOD 0 only).
 		var regions = PlanSubRegions( controlWords, controlRes );
 		var materials = new Material[regions.Count];
 		for ( var r = 0; r < regions.Count; r++ )
@@ -91,6 +91,19 @@ partial class TerrainTileLoader( BundleEntry file ) : ResourceLoader<Witcher3Mou
 			var controlTex = BuildControlTexture( controlWords, controlRes, reg, out var usedIds );
 			var matName = regions.Count == 1 ? $"{path}.vmat" : $"{path}.q{r}.vmat";
 			materials[r] = await MeshMaterials.CreateTerrainAsync( Host, matName, macro, controlTex, controlRes, groundPath, groundSlices, normalPath, normalSlices, world.TextureParams, usedIds );
+		}
+
+		// LOD 1-3 always use a single 15-slot mesh/material to keep draw calls, Materials, and VRAM control textures low.
+		Material lodMaterial;
+		if ( regions.Count == 1 )
+		{
+			lodMaterial = materials[0];
+		}
+		else
+		{
+			var fullRegion = new SubRegion( 0, 0, SplitGrid, 0, 0 );
+			var lodControlTex = BuildControlTexture( controlWords, controlRes, fullRegion, out var lodUsedIds );
+			lodMaterial = await MeshMaterials.CreateTerrainAsync( Host, $"{path}.lod.vmat", macro, lodControlTex, controlRes, groundPath, groundSlices, normalPath, normalSlices, world.TextureParams, lodUsedIds );
 		}
 
 		if ( !ThreadSafe.IsMainThread )
@@ -130,11 +143,11 @@ partial class TerrainTileLoader( BundleEntry file ) : ResourceLoader<Witcher3Mou
 				}
 			}
 
-			if ( regions.Count == 1 )
+			if ( regions.Count == 1 || lod > 0 )
 			{
-				// Fast path (<= 15 unique ground IDs): 1 mesh + 1 material, zero overhead.
+				// Fast path (<= 15 unique ground IDs) or coarser LODs (LOD 1-3): 1 mesh + 1 15-slot material.
 				var indices = BuildGridIndices( cells, cells, n );
-				var mesh = new Mesh( materials[0] );
+				var mesh = new Mesh( lod == 0 ? materials[0] : lodMaterial );
 				mesh.CreateVertexBuffer( vertices.Length, vertices.AsSpan() );
 				mesh.CreateIndexBuffer( indices.Length, indices.AsSpan() );
 				var box = new BBox( low, high );
@@ -147,7 +160,7 @@ partial class TerrainTileLoader( BundleEntry file ) : ResourceLoader<Witcher3Mou
 			}
 			else
 			{
-				// Over-budget tile (>15 ground IDs): emit one sub-mesh per adaptive quadtree region inside the same Model.
+				// Over-budget tile (>15 ground IDs) at LOD 0: emit one sub-mesh per adaptive quadtree region inside the same Model.
 				// Vertices retain their exact full-tile positions, normals, and UVs so adjacent sub-meshes join with zero seams.
 				var cellScale = cells / SplitGrid;
 				for ( var r = 0; r < regions.Count; r++ )
@@ -182,13 +195,6 @@ partial class TerrainTileLoader( BundleEntry file ) : ResourceLoader<Witcher3Mou
 					mesh.Bounds = box;
 					all = all is { } existing ? new BBox( Vector3.Min( existing.Mins, box.Mins ), Vector3.Max( existing.Maxs, box.Maxs ) ) : box;
 					builder.AddMesh( mesh, lod );
-				}
-
-				// Ground collision from the full 64 x 64 grid (LOD 2, 8192 triangles per tile).
-				if ( lod == CollisionLod && !Witcher3Mount.Switch( "nocollision" ) )
-				{
-					var fullIndices = BuildGridIndices( cells, cells, n );
-					builder.AddCollisionMesh( vertices.Select( v => v.Position ).ToList(), fullIndices.ToList() );
 				}
 			}
 
@@ -247,7 +253,7 @@ partial class TerrainTileLoader( BundleEntry file ) : ResourceLoader<Witcher3Mou
 	/// <summary>
 	/// Plans adaptive quadtree sub-regions for a tile's level-0 control map.
 	/// Returns a single full-tile region when distinct ground IDs &lt;= <see cref="MaxTileGrounds"/>; otherwise recursively
-	/// subdivides over-budget quadrants (2×2, 4×4, up to 16×16 at <see cref="MaxSplitDepth"/>) including a 1-texel right/bottom border
+	/// subdivides over-budget quadrants (2×2 or 4×4 at <see cref="MaxSplitDepth"/>) including a 1-texel right/bottom border
 	/// so bilinear boundary taps stay within the region's ground palette.
 	/// </summary>
 	internal static List<SubRegion> PlanSubRegions( ushort[] words, int controlRes )

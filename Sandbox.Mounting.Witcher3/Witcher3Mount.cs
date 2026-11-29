@@ -27,6 +27,10 @@ public class Witcher3Mount : BaseGameMount
 	CodebookLibrary? _codebooks;
 	RuntimeShaderCache? _shaders;
 	RuntimeShaderBridge? _shaderBridge;
+	long _mountElapsedMs;
+
+	/// <summary>Elapsed wall-clock time of the most recent <see cref="Mount"/> call in milliseconds.</summary>
+	public long MountElapsedMs => _mountElapsedMs;
 
 	/// <summary>Physical install directory of The Witcher 3, or null if not initialized.</summary>
 	public string? InstallRoot => _root;
@@ -184,6 +188,8 @@ public class Witcher3Mount : BaseGameMount
 
 	protected override Task Mount( MountContext context )
 	{
+		var mountTimer = System.Diagnostics.Stopwatch.StartNew();
+
 		// Reads only the bundle TOCs (~366k entries) and the texture.cache tables, never payloads.
 		_index = BundleIndex.Open( Path.Combine( Content0Dir, "bundles" ) );
 		Log.Info( $"Indexed {_index.Files.Count} files in {_index.Bundles.Count} bundles ({_index.DuplicateCount} duplicates)" );
@@ -357,6 +363,8 @@ public class Witcher3Mount : BaseGameMount
 			NativeAnimLoader.Register( context, this );
 		}
 
+		mountTimer.Stop();
+		_mountElapsedMs = mountTimer.ElapsedMilliseconds;
 		_activeInstance = this;
 		IsMounted = true;
 		return Task.CompletedTask;
@@ -418,6 +426,32 @@ public class Witcher3Mount : BaseGameMount
 			$"  DXC Disassembler: {(dxcAvailable ? $"available ({dxcPath})" : "unavailable")}\n" +
 			$"  RuntimeShaderCache: tracked={shaders?.TrackedCount ?? 0}, cached={shaders?.CachedCount ?? 0}, compiled={shaders?.CompiledCount ?? 0}, failed={shaders?.FailedCount ?? 0}, dir={shaders?.CacheDirectory ?? "(not initialized)"}\n" +
 			$"  ConVars: witcher3_placeinstanced={PlaceInstanced}, witcher3_trace={TraceLoads} | tw3_groups.txt: {switches}" );
+	}
+
+	/// <summary>Prints Witcher 3 mount performance statistics: mount elapsed time, shader cache stats, collision cache count, and managed memory.</summary>
+	[ConCmd( "witcher3_perf", Help = "Print Witcher 3 mount performance stats (MountMs, RuntimeShaderCache, CollisionCache, managed memory)." )]
+	public static void PerfCommand()
+	{
+		var mount = _activeInstance;
+		if ( mount is null || !mount.IsMounted )
+		{
+			StaticLog.Info( "Witcher 3 mount: not mounted." );
+			return;
+		}
+
+		var shaders = mount._shaders;
+		var cached = shaders?.CachedCount ?? 0;
+		var compiled = shaders?.CompiledCount ?? 0;
+		var failed = shaders?.FailedCount ?? 0;
+		var collisions = mount._collisions?.Entries.Count ?? 0;
+		var managedBytes = GC.GetTotalMemory( false );
+		var managedMb = managedBytes / (1024.0 * 1024.0);
+
+		StaticLog.Info(
+			$"[witcher3_perf] MountMs={mount._mountElapsedMs}ms | " +
+			$"RuntimeShaderCache: cached={cached}, compiled={compiled}, failed={failed} | " +
+			$"CollisionCache={collisions} | " +
+			$"ManagedMemory={managedMb:F2} MB ({managedBytes:N0} bytes)" );
 	}
 
 	/// <summary>A debug switch from %TEMP%\tw3_groups.txt (crash bisect: "stockshader", "onelod", "notex") or matching native ConVar.</summary>
@@ -575,6 +609,7 @@ public class Witcher3Mount : BaseGameMount
 	protected override void Shutdown()
 	{
 		_activeInstance = null;
+		_mountElapsedMs = 0;
 
 		_shaderBridge?.Dispose();
 		_shaderBridge = null;

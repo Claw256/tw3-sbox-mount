@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using Tw3.Archive;
+using Tw3.CR2W;
 using Tw3.Formats;
 
 namespace Sandbox.Mounting.Witcher3;
@@ -31,6 +32,8 @@ static class WeaponLoader
 	static List<WeaponEntry> _weapons = [];
 	static List<WeaponEntry> _combatItems = [];
 	static Dictionary<string, int> _countsByGroup = new( StringComparer.OrdinalIgnoreCase );
+	static string? _fallbackBombMesh;
+	static bool _fallbackBombMeshSearched;
 
 	/// <summary>Weapon gameplay archetype determining hold type, slot, ammo rules, and attack behaviour.</summary>
 	internal enum WeaponArchetype
@@ -210,6 +213,8 @@ static class WeaponLoader
 			_weapons = [];
 			_combatItems = [];
 			_countsByGroup = new( StringComparer.OrdinalIgnoreCase );
+			_fallbackBombMesh = null;
+			_fallbackBombMeshSearched = false;
 		}
 	}
 
@@ -235,27 +240,20 @@ static class WeaponLoader
 		try
 		{
 			var library = CharacterService.Assembler( mount.Index ).Library;
-			var parts = library.Resolve( entry.EntityPath );
+			found = PickVisibleMesh( mount.Index, library, entry.EntityPath );
 
-			// Prefer visible mesh parts that exist in the bundle index.
-			foreach ( var part in parts )
+			// Some templates (notably W3Petard bombs such as petard_grapeshot.w2ent) delegate visuals
+			// to a nested CEntityTemplate (e.g. items/weapons/projectiles/petards/model/petard_body1.w2ent)
+			// or import a CMesh directly. Walk nested template imports up to depth 3.
+			if ( found is null )
 			{
-				if ( string.IsNullOrEmpty( part.Mesh ) )
-					continue;
-
-				var norm = BundleIndex.NormalizePath( part.Mesh );
-				if ( !mount.Index.TryGet( norm, out _ ) )
-					continue;
-
-				var visible = part.Component.DrawableFlags.Count == 0 || part.Component.DrawableFlags.Contains( "DF_IsVisible" );
-				if ( visible )
-				{
-					found = norm;
-					break;
-				}
-
-				found ??= norm;
+				var visited = new HashSet<string>( StringComparer.OrdinalIgnoreCase );
+				found = ResolveMeshFromTemplateImports( mount.Index, library, entry.EntityPath, visited, depth: 0 );
 			}
+
+			// Final fallback for bombs/petards whose template has no resolvable mesh import.
+			if ( found is null && entry.Archetype == WeaponArchetype.Bomb )
+				found = GetFallbackBombMesh( mount.Index );
 		}
 		catch ( Exception ex )
 		{
@@ -265,6 +263,109 @@ static class WeaponLoader
 		entry.ResolvedMeshPath = found;
 		entry.MeshResolved = true;
 		return found;
+	}
+
+	static string? PickVisibleMesh( BundleIndex index, EntityLibrary library, string entityPath )
+	{
+		string? fallback = null;
+		foreach ( var part in library.Resolve( entityPath ) )
+		{
+			if ( string.IsNullOrEmpty( part.Mesh ) )
+				continue;
+
+			var norm = BundleIndex.NormalizePath( part.Mesh );
+			if ( !index.TryGet( norm, out _ ) )
+				continue;
+
+			var visible = part.Component.DrawableFlags.Count == 0 || part.Component.DrawableFlags.Contains( "DF_IsVisible" );
+			if ( visible )
+				return norm;
+
+			fallback ??= norm;
+		}
+		return fallback;
+	}
+
+	static string? ResolveMeshFromTemplateImports(
+		BundleIndex index,
+		EntityLibrary library,
+		string entityPath,
+		HashSet<string> visited,
+		int depth )
+	{
+		if ( depth > 3 || !visited.Add( entityPath ) || !index.TryGet( entityPath, out _ ) )
+			return null;
+
+		var cr2w = Cr2wFile.Parse( index.Read( entityPath ) );
+		string? fxMeshFallback = null;
+		var childTemplates = new List<string>();
+
+		foreach ( var imp in cr2w.Imports )
+		{
+			if ( string.IsNullOrEmpty( imp.Path ) )
+				continue;
+
+			var norm = BundleIndex.NormalizePath( imp.Path );
+			if ( !index.TryGet( norm, out _ ) )
+				continue;
+
+			if ( norm.EndsWith( ".w2mesh", StringComparison.OrdinalIgnoreCase ) )
+			{
+				if ( !norm.StartsWith( "fx/", StringComparison.OrdinalIgnoreCase ) )
+					return norm;
+				fxMeshFallback ??= norm;
+			}
+			else if ( norm.EndsWith( ".w2ent", StringComparison.OrdinalIgnoreCase ) )
+			{
+				childTemplates.Add( norm );
+			}
+		}
+
+		// Prefer model/body templates (e.g. petards/model/petard_body1.w2ent) over base/fx templates.
+		foreach ( var child in childTemplates.OrderBy( p => p.Contains( "/model/", StringComparison.OrdinalIgnoreCase ) || p.Contains( "body", StringComparison.OrdinalIgnoreCase ) ? 0 : 1 ) )
+		{
+			var direct = PickVisibleMesh( index, library, child );
+			if ( direct is not null )
+				return direct;
+
+			var nested = ResolveMeshFromTemplateImports( index, library, child, visited, depth + 1 );
+			if ( nested is not null )
+				return nested;
+		}
+
+		return fxMeshFallback;
+	}
+
+	static string? GetFallbackBombMesh( BundleIndex index )
+	{
+		lock ( StateLock )
+		{
+			if ( _fallbackBombMeshSearched )
+				return _fallbackBombMesh;
+
+			const string canonicalPetardMesh = "items/weapons/projectiles/petards/model/petard__body1_b1.w2mesh";
+			if ( index.TryGet( canonicalPetardMesh, out _ ) )
+			{
+				_fallbackBombMesh = canonicalPetardMesh;
+			}
+			else
+			{
+				_fallbackBombMesh = index.Files.Keys
+					.Where( p => p.EndsWith( ".w2mesh", StringComparison.OrdinalIgnoreCase ) && !p.StartsWith( "fx/", StringComparison.OrdinalIgnoreCase ) )
+					.Where( p => p.Contains( "items/weapons/", StringComparison.OrdinalIgnoreCase )
+						&& (p.Contains( "petard", StringComparison.OrdinalIgnoreCase ) || p.Contains( "bomb", StringComparison.OrdinalIgnoreCase )) )
+					.OrderBy( p => p, StringComparer.Ordinal )
+					.FirstOrDefault()
+					?? index.Files.Keys
+						.Where( p => p.EndsWith( ".w2mesh", StringComparison.OrdinalIgnoreCase ) && !p.StartsWith( "fx/", StringComparison.OrdinalIgnoreCase ) )
+						.Where( p => p.Contains( "petard", StringComparison.OrdinalIgnoreCase ) )
+						.OrderBy( p => p, StringComparer.Ordinal )
+						.FirstOrDefault();
+			}
+
+			_fallbackBombMeshSearched = true;
+			return _fallbackBombMesh;
+		}
 	}
 
 	/// <summary>Loads the s&amp;box <see cref="Model"/> for a resolved <c>.w2mesh</c> path, returning null if unavailable.</summary>
