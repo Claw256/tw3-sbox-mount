@@ -6,13 +6,39 @@ namespace Tw3.Audio;
 /// <summary>One audio file embedded in a soundbank. <see cref="Offset"/> is relative to the start of the bank.</summary>
 public sealed record BankWem( uint Id, int Offset, int Size );
 
+/// <summary>One RIFF-style chunk inside a Wwise soundbank. <see cref="PayloadOffset"/> is relative to the start of the bank.</summary>
+public sealed record BankChunk( string Tag, long PayloadOffset, int Size );
+
 /// <summary>
-/// A Wwise soundbank ("BKHD"). All soundbanks in the game start BKHD, then DIDX (the embedded audio index:
-/// u32 id, u32 offset into DATA, u32 size per file), then DATA (the audio itself), then HIRC (the event and
-/// sound hierarchy, which this mount doesn't read). Only the first few KB are needed to index the audio.
+/// A Wwise soundbank ("BKHD"). All soundbanks in the game start BKHD, optionally followed by DIDX (the embedded audio index:
+/// u32 id, u32 offset into DATA, u32 size per file), DATA (the audio itself), HIRC (the event and sound hierarchy),
+/// and optional STID/INIT/STMG/ENVS/PLAT chunks.
 /// </summary>
 public static class WwiseBank
 {
+	/// <summary>Enumerates all top-level chunks in a soundbank without reading their payloads.</summary>
+	public static List<BankChunk> ReadChunks( SoundCache cache, SoundCacheEntry bank )
+	{
+		var chunks = new List<BankChunk>();
+		var at = 0L;
+
+		while ( at + 8 <= bank.Size )
+		{
+			var hdr = cache.Read( bank, at, 8 );
+			var tag = System.Text.Encoding.ASCII.GetString( hdr, 0, 4 );
+			var size = BinaryPrimitives.ReadUInt32LittleEndian( hdr.AsSpan( 4 ) );
+			var payloadOffset = at + 8;
+
+			if ( payloadOffset + size > bank.Size )
+				break;
+
+			chunks.Add( new BankChunk( tag, payloadOffset, (int)size ) );
+			at = payloadOffset + size;
+		}
+
+		return chunks;
+	}
+
 	/// <summary>Lists the audio embedded in a bank, reading only the header chunks.</summary>
 	public static List<BankWem> ReadIndex( SoundCache cache, SoundCacheEntry bank )
 	{

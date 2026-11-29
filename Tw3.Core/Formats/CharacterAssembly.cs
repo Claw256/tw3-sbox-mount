@@ -16,7 +16,7 @@ public enum PartAttach
 }
 
 /// <summary>One mesh component that belongs to the character. <see cref="Source"/> is "entity", "appearance:&lt;name&gt;" or "item:&lt;item name&gt;".</summary>
-public sealed record CharacterPart( string Name, string Source, string Mesh, string TemplatePath, PartAttach Attach, string AttachmentClass, string ParentComponent, string BoneSlot, float[] Matrix, bool MeshExists, bool Visible = true );
+public sealed record CharacterPart( string Name, string Source, string Mesh, string TemplatePath, PartAttach Attach, string AttachmentClass, string ParentComponent, string BoneSlot, float[] Matrix, bool MeshExists, bool Visible = true, string BoneName = "" );
 
 /// <summary>A component that names a skeleton (CMovingPhysicalAgentComponent, CMovingAgentComponent, CAnimatedComponent).</summary>
 public sealed record CharacterRig( string Component, string ComponentType, string RigPath, bool RigExists, bool HasParent );
@@ -190,6 +190,78 @@ public sealed class CharacterAssembler
 		return (pick.Path, pick.Rig is null ? Array.Empty<string>() : pick.Rig.BoneNames.ToArray());
 	}
 
+	sealed record RigBindCache( W2Rig Rig, System.Numerics.Matrix4x4[] ModelBind, Dictionary<string, int> BoneByName );
+
+	readonly Dictionary<string, RigBindCache?> _rigCache = new( StringComparer.OrdinalIgnoreCase );
+
+	RigBindCache? LoadRigCache( string rigPath )
+	{
+		var key = BundleIndex.NormalizePath( rigPath );
+		if ( _rigCache.TryGetValue( key, out var known ) )
+			return known;
+
+		RigBindCache? cache = null;
+		try
+		{
+			var bytes = _read( key );
+			if ( bytes is not null )
+			{
+				var rig = W2Rig.Parse( bytes );
+				var byName = new Dictionary<string, int>( StringComparer.OrdinalIgnoreCase );
+				for ( var i = 0; i < rig.BoneNames.Count; i++ )
+					byName.TryAdd( rig.BoneNames[i], i );
+				cache = new RigBindCache( rig, rig.ModelBind(), byName );
+			}
+		}
+		catch ( InvalidDataException ) { }
+
+		return _rigCache[key] = cache;
+	}
+
+	/// <summary>
+	/// Computes the RED model-space 12-float transform (metres, row-vector convention) for a <see cref="PartAttach.Bone"/> part by combining its local component offset
+	/// (<see cref="CharacterPart.Matrix"/>) with the target bone's model-space bind pose from the character's <c>.w2rig</c>. Falls back to <see cref="CharacterPart.Matrix"/> when no rig or bone matches.
+	/// </summary>
+	public float[] ResolveBoneBindMatrix( CharacterAssembly assembly, CharacterPart part )
+	{
+		var target = !string.IsNullOrEmpty( part.BoneName ) ? part.BoneName : part.BoneSlot;
+		if ( string.IsNullOrEmpty( target ) )
+			return part.Matrix;
+
+		RigBindCache? hit = null;
+		int boneIndex = -1;
+		if ( assembly.Primary is { RigExists: true } primary && LoadRigCache( primary.RigPath ) is { } primaryCache && primaryCache.BoneByName.TryGetValue( target, out boneIndex ) )
+		{
+			hit = primaryCache;
+		}
+		else
+		{
+			foreach ( var r in assembly.Rigs )
+			{
+				if ( !r.RigExists || r == assembly.Primary )
+					continue;
+				if ( LoadRigCache( r.RigPath ) is { } secCache && secCache.BoneByName.TryGetValue( target, out boneIndex ) )
+				{
+					hit = secCache;
+					break;
+				}
+			}
+		}
+
+		if ( hit is null || boneIndex < 0 || boneIndex >= hit.ModelBind.Length )
+			return part.Matrix;
+
+		var b = hit.ModelBind[boneIndex];
+		float[] boneMatrix =
+		[
+			b.M11, b.M12, b.M13,
+			b.M21, b.M22, b.M23,
+			b.M31, b.M32, b.M33,
+			b.M41, b.M42, b.M43,
+		];
+		return RedTransform.Combine( part.Matrix, boneMatrix );
+	}
+
 	/// <summary>Bone names of the entity's primary rig in rig order; null when it has no readable primary rig. A body or clip set fits only with exactly these names.</summary>
 	public string[]? PrimaryBoneNames( CharacterAssembly a )
 	{
@@ -199,15 +271,7 @@ public sealed class CharacterAssembler
 		if ( _rigBones.TryGetValue( primary.RigPath, out var known ) )
 			return known;
 
-		string[]? names = null;
-		try
-		{
-			var bytes = _read( primary.RigPath );
-			if ( bytes is not null )
-				names = W2Rig.Parse( bytes ).BoneNames.ToArray();
-		}
-		catch ( InvalidDataException ) { }
-
+		var names = LoadRigCache( primary.RigPath )?.Rig.BoneNames.ToArray();
 		return _rigBones[primary.RigPath] = names;
 	}
 
@@ -312,6 +376,24 @@ public sealed class CharacterAssembler
 						break;
 					}
 
+					case "CAnimatedComponent":
+					case "CMovingAgentComponent":
+					case "CMovingPhysicalAgentComponent":
+					{
+						var s = Cr2wReader.ReadChunk( file, chunk, out _ );
+						var animSets = s.Get<Cr2wArray>( "animationSets" )?.Items;
+						if ( animSets is { Count: > 0 } )
+						{
+							var sets = new List<string>();
+							foreach ( var h in animSets )
+								if ( HandlePath( file, h ) is { } p )
+									sets.Add( BundleIndex.NormalizePath( p ) );
+							if ( sets.Count > 0 )
+								extras.AnimSets.Add( ( "", s.Get<Cr2wScalar>( "name" )?.Text ?? "", sets ) );
+						}
+						break;
+					}
+
 					case "CAnimBehaviorsParam":
 					{
 						var s = Cr2wReader.ReadChunk( file, chunk, out _ );
@@ -396,17 +478,31 @@ public sealed class CharacterAssembler
 		var assembly = new CharacterAssembly { EntityPath = path, Appearance = chosen?.Name ?? "", Appearances = all.Select( a => a.Name ).ToList() };
 		var parts = Library.Resolve( path, chosen?.Name );
 
-		// The appearance's skinned children, from the CAppearanceComponent of the template chain: child component -> (attachment class, parent component).
-		var appearanceAttach = new Dictionary<string, (string Class, string Parent)>();
+		// All entity slots across the include chain (first occurrence wins: the template overrides its includes).
+		var allSlots = new Dictionary<string, EntitySlot>( StringComparer.OrdinalIgnoreCase );
+		foreach ( var p in Chain( path ) )
+			if ( Library.Get( p ) is { } t )
+				foreach ( var sl in t.Slots )
+					if ( sl.Name.Length > 0 )
+						allSlots.TryAdd( sl.Name, sl );
+
+		// The appearance's children attachments, from the CAppearanceComponent of the template chain: child component -> (attachment class, parent component, slot name, relative transform).
+		var appearanceAttach = new Dictionary<string, (string Class, string Parent, string SlotName, RedTransform? Relative)>();
 		if ( chosen is not null )
 			foreach ( var p in Chain( path ) )
 				if ( Library.Get( p ) is { } t )
 					foreach ( var (name, list) in t.AppearanceAttachments )
 						if ( name == chosen.Name )
 							foreach ( var a in list )
-								appearanceAttach.TryAdd( a.ChildName, ( a.AttachmentClass, a.ParentName ) );
+							{
+								var slotName = a.Attachment?.Get<Cr2wScalar>( "parentSlotName" )?.Text ?? "";
+								RedTransform? rel = a.Attachment?.Get( "relativeTransform" ) is Cr2wStruct relStruct
+									? RedTransform.Read( new Cr2wStruct( [new Cr2wField( "transform", "EngineTransform", relStruct )] ) )
+									: null;
+								appearanceAttach.TryAdd( a.ChildName, ( a.AttachmentClass, a.ParentName, slotName, rel ) );
+							}
 
-		var collapsed = chosen is null ? new HashSet<string>() : new HashSet<string>( chosen.CollapsedComponents );
+		// Collect skeletons first so MakePart can resolve bone names and CSkeletonBoneSlot bone indices against the primary rig.
 		foreach ( var part in parts )
 		{
 			var c = part.Component;
@@ -416,23 +512,30 @@ public sealed class CharacterAssembler
 				var hasParent = c.TransformParentChunk >= 0;
 				assembly.Rigs.Add( new CharacterRig( c.Name, c.TypeName, BundleIndex.NormalizePath( rigPath ), exists, hasParent ) );
 			}
+		}
 
+		// Primary skeleton: a movement agent (physics) names the entity's rig; otherwise the root animated component, otherwise the first one that names a rig.
+		assembly.Primary = assembly.Rigs.FirstOrDefault( r => IsAgent( r.ComponentType ) ) ?? assembly.Rigs.FirstOrDefault( r => !r.HasParent ) ?? assembly.Rigs.FirstOrDefault();
+
+		var primaryBones = PrimaryBoneNames( assembly );
+		var primaryBoneSet = new HashSet<string>( primaryBones ?? [], StringComparer.OrdinalIgnoreCase );
+
+		var collapsed = chosen is null ? new HashSet<string>() : new HashSet<string>( chosen.CollapsedComponents );
+		foreach ( var part in parts )
+		{
 			if ( part.Mesh is null )
 				continue;
 
 			// Inferred (not run in the game): collapsed names only remove components of the base include chain; a component the
 			// chosen appearance adds is kept (a peasant's head entity lists its own head components as collapsed, which dropped the head).
-			if ( part.Appearance is null && collapsed.Contains( c.Name ) )
+			if ( part.Appearance is null && collapsed.Contains( part.Component.Name ) )
 			{
 				assembly.CollapsedSkipped++;
 				continue;
 			}
 
-			assembly.Parts.Add( MakePart( part, part.Appearance is null ? "entity" : "appearance:" + part.Appearance, appearanceAttach ) );
+			assembly.Parts.Add( MakePart( part, part.Appearance is null ? "entity" : "appearance:" + part.Appearance, appearanceAttach, allSlots, primaryBones, primaryBoneSet ) );
 		}
-
-		// Primary skeleton: a movement agent (physics) names the entity's rig; otherwise the root animated component, otherwise the first one that names a rig.
-		assembly.Primary = assembly.Rigs.FirstOrDefault( r => IsAgent( r.ComponentType ) ) ?? assembly.Rigs.FirstOrDefault( r => !r.HasParent ) ?? assembly.Rigs.FirstOrDefault();
 
 		// Animation sets and behaviors from the template params of the chain; the params copied into an inheriting template ("wasIncluded") repeat the base ones, so entries are de-duplicated.
 		var seenSets = new HashSet<string>();
@@ -457,7 +560,6 @@ public sealed class CharacterAssembler
 
 		// A named set is listed only when its clip file is built on the entity's own skeleton (the same bone names in the same order). The animator matches clips
 		// to the body by name: woman_work.w2anims (93 bones, clips built on hinge_triss.w2rig) played on woman_base's 94-bone body drives 87 bones and leaves the rest at bind.
-		var primaryBones = PrimaryBoneNames( assembly );
 		var listed = new List<CharacterAnimSet>();
 		foreach ( var set in assembly.AnimSets )
 		{
@@ -478,7 +580,7 @@ public sealed class CharacterAssembler
 		assembly.AnimSets.AddRange( listed );
 
 		foreach ( var (category, item) in equipment )
-			AddItem( assembly, category, item, appearanceAttach );
+			AddItem( assembly, category, item, appearanceAttach, allSlots, primaryBones, primaryBoneSet );
 
 		if ( assembly.Primary is null )
 			assembly.Problems.Add( "no component names a skeleton" );
@@ -493,18 +595,28 @@ public sealed class CharacterAssembler
 		if ( all.Count == 0 )
 			return null;
 		if ( !string.IsNullOrEmpty( name ) && name != "*" )
-			return all.FirstOrDefault( a => a.Name == name );
+			return all.FirstOrDefault( a => a.Name == name )
+				?? all.FirstOrDefault( a => a.Name.Equals( name, StringComparison.OrdinalIgnoreCase ) );
 
 		return all.FirstOrDefault( a => a.IncludedTemplates.Count > 0 ) ?? all[0];
 	}
 
-	CharacterPart MakePart( ResolvedPart part, string source, Dictionary<string, (string Class, string Parent)> appearanceAttach )
+	CharacterPart MakePart(
+		ResolvedPart part,
+		string source,
+		Dictionary<string, (string Class, string Parent, string SlotName, RedTransform? Relative)> appearanceAttach,
+		Dictionary<string, EntitySlot> allSlots,
+		string[]? primaryBones,
+		HashSet<string> primaryBoneSet )
 	{
 		var c = part.Component;
 		var attach = PartAttach.Free;
 		var attachClass = "";
 		var parent = "";
 		var slot = "";
+		var boneName = "";
+		var matrix = part.Matrix;
+
 		if ( Library.Get( part.TemplatePath ) is { } t && c.TransformParentChunk >= 0 )
 		{
 			var a = t.Attachments.FirstOrDefault( x => x.Streamed == c.Streamed && x.ChunkIndex == c.TransformParentChunk );
@@ -514,9 +626,45 @@ public sealed class CharacterAssembler
 				slot = a.ParentSlotName;
 				parent = t.Components.FirstOrDefault( x => x.Streamed == c.Streamed && x.ChunkIndex == a.ParentChunk )?.Name ?? "";
 				if ( a.TypeName is "CMeshSkinningAttachment" or "CAnimatedAttachment" )
+				{
 					attach = PartAttach.Skinned;
-				else if ( a.SlotType == "CSkeletonBoneSlot" || ( slot.Length > 0 && t.Slots.Any( s => s.Name == slot && s.BoneName.Length > 0 ) ) )
+				}
+				else if ( a.SlotType == "CSkeletonBoneSlot" )
+				{
 					attach = PartAttach.Bone;
+					var es = slot.Length > 0 ? t.Slots.FirstOrDefault( s => s.Name == slot && s.BoneName.Length > 0 ) ?? ( allSlots.TryGetValue( slot, out var chainSlot ) && chainSlot.BoneName.Length > 0 ? chainSlot : null ) : null;
+					if ( es is not null )
+					{
+						boneName = es.BoneName;
+						if ( es.Transform != RedTransform.Identity )
+							matrix = RedTransform.Combine( matrix, es.Transform.ToMatrix() );
+					}
+					else if ( slot.Length > 0 )
+					{
+						boneName = slot;
+					}
+					else if ( a.BoneIndex >= 0 && primaryBones is not null && a.BoneIndex < primaryBones.Length )
+					{
+						boneName = primaryBones[a.BoneIndex];
+					}
+				}
+				else if ( slot.Length > 0 )
+				{
+					var es = t.Slots.FirstOrDefault( s => s.Name == slot && s.BoneName.Length > 0 )
+						?? ( allSlots.TryGetValue( slot, out var chainSlot ) && chainSlot.BoneName.Length > 0 ? chainSlot : null );
+					if ( es is not null )
+					{
+						attach = PartAttach.Bone;
+						boneName = es.BoneName;
+						if ( es.Transform != RedTransform.Identity )
+							matrix = RedTransform.Combine( matrix, es.Transform.ToMatrix() );
+					}
+					else if ( a.TypeName == "CHardAttachment" && primaryBoneSet.Contains( slot ) )
+					{
+						attach = PartAttach.Bone;
+						boneName = slot;
+					}
+				}
 			}
 		}
 
@@ -525,15 +673,42 @@ public sealed class CharacterAssembler
 			attachClass = aa.Class;
 			parent = aa.Parent;
 			if ( aa.Class is "CMeshSkinningAttachment" or "CAnimatedAttachment" )
+			{
 				attach = PartAttach.Skinned;
+			}
+			else if ( aa.Class == "CHardAttachment" && aa.SlotName.Length > 0 )
+			{
+				slot = aa.SlotName;
+				if ( aa.Relative is { } rel )
+					matrix = RedTransform.Combine( matrix, rel.ToMatrix() );
+				if ( allSlots.TryGetValue( slot, out var es ) && es.BoneName.Length > 0 )
+				{
+					attach = PartAttach.Bone;
+					boneName = es.BoneName;
+					if ( es.Transform != RedTransform.Identity )
+						matrix = RedTransform.Combine( matrix, es.Transform.ToMatrix() );
+				}
+				else if ( primaryBoneSet.Contains( slot ) )
+				{
+					attach = PartAttach.Bone;
+					boneName = slot;
+				}
+			}
 		}
 
 		var mesh = BundleIndex.NormalizePath( part.Mesh! );
 		var visible = c.DrawableFlags.Count == 0 || c.DrawableFlags.Contains( "DF_IsVisible" );
-		return new CharacterPart( c.Name, source, mesh, part.TemplatePath, attach, attachClass, parent, slot, part.Matrix, _index.TryGet( mesh, out _ ), visible );
+		return new CharacterPart( c.Name, source, mesh, part.TemplatePath, attach, attachClass, parent, slot, matrix, _index.TryGet( mesh, out _ ), visible, boneName );
 	}
 
-	void AddItem( CharacterAssembly assembly, string category, string item, Dictionary<string, (string Class, string Parent)> appearanceAttach )
+	void AddItem(
+		CharacterAssembly assembly,
+		string category,
+		string item,
+		Dictionary<string, (string Class, string Parent, string SlotName, RedTransform? Relative)> appearanceAttach,
+		Dictionary<string, EntitySlot> allSlots,
+		string[]? primaryBones,
+		HashSet<string> primaryBoneSet )
 	{
 		var def = _defs.Value.Item( item );
 		var template = def?.EquipTemplate;
@@ -551,7 +726,7 @@ public sealed class CharacterAssembler
 
 		foreach ( var part in Library.Resolve( entity ) )
 			if ( part.Mesh is not null )
-				assembly.Parts.Add( MakePart( part, "item:" + item, appearanceAttach ) );
+				assembly.Parts.Add( MakePart( part, "item:" + item, appearanceAttach, allSlots, primaryBones, primaryBoneSet ) );
 	}
 }
 
