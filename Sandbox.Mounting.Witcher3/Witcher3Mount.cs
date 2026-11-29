@@ -237,6 +237,7 @@ public class Witcher3Mount : BaseGameMount
 		if ( Has( groups, "snd" ) )
 		{
 			RegisterSounds( context );
+			AudioEventLoader.Register( context, this );
 			SpeechLoader.Register( context, Content0Dir );
 		}
 
@@ -331,7 +332,12 @@ public class Witcher3Mount : BaseGameMount
 
 		// Water plane / local water shapes per world: mount://witcher3/data/water/<world>.json, decoded on first load.
 		if ( Has( groups, "data" ) )
+		{
 			WaterData.Register( context, _index );
+			InteractablesLoader.Register( context, _index );
+			CommunityLoader.Register( context, _index );
+			NavData.Register( context, _index );
+		}
 
 		// Runtime-compiled water, sky, and cloud materials: mount://witcher3/materials/water/*, mount://witcher3/materials/sky/*.
 		SkyMaterialData.Register( context );
@@ -570,6 +576,10 @@ public class Witcher3Mount : BaseGameMount
 		_rigs = null;
 		NativeAnimLoader.ClearCaches();
 		SpeechLoader.Shutdown();
+		AudioEventLoader.Shutdown();
+		InteractablesLoader.Shutdown();
+		CommunityLoader.Shutdown();
+		NavData.Shutdown();
 		SwfLoader.Shutdown();
 		_worldFiles = null;
 		_terrains.Clear();
