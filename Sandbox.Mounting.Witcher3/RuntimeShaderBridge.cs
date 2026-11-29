@@ -13,31 +13,11 @@ public sealed class RuntimeShaderBridge : IDisposable
 	static readonly Sandbox.Diagnostics.Logger Log = new( "witcher3.shaders" );
 
 	/// <summary>Bump whenever ShaderGen's HLSL output changes so persisted <c>.shader_c</c> caches recompile automatically.</summary>
-	const string GeneratorVersion = "tw3gen-v3";
+	const string GeneratorVersion = "tw3gen-v4";
 
 	/// <summary>Standard fallback PBR graph (GBuffer pass, tag 0x25).</summary>
 	public const string FallbackPbrGraph = @"engine\materials\graphs\pbr_std.w2mg";
 	public const uint FallbackPbrTag = 0x25u;
-
-	/// <summary>
-	/// Maximum generated HLSL line count allowed for non-exempt (non-sky / non-terrain / non-water) graphs before
-	/// skipping cold compilation to prevent <c>vfx_vulkan.dll</c> combo-explosion stalls during streaming.
-	/// </summary>
-	const int MaxNonExemptHlslLines = 250;
-
-	/// <summary>
-	/// Character detail-dissolve variants (e.g. <c>fx/shaders/characters/pbr_std_tint_mask_det_dissolve.w2mg</c>) emit
-	/// 187+ line / 10.6 KB shaders with 5 textures, 12 material uniforms, 61 temporaries, and 4 static combos whose
-	/// cold compilation stalls <c>vfx_vulkan.dll</c>. Redirect them directly to the already-compiled fallback PBR graph.
-	/// </summary>
-	static bool ShouldRedirectToFallbackPbr( string normGraphPath ) =>
-		normGraphPath.Contains( "_det_dissolve", StringComparison.OrdinalIgnoreCase )
-		|| normGraphPath.Contains( "pbr_std_tint_mask_det_dissolve", StringComparison.OrdinalIgnoreCase );
-
-	static bool IsExemptFromLineCap( string graphPath ) =>
-		graphPath.Contains( "sky_layered", StringComparison.OrdinalIgnoreCase )
-		|| graphPath.Contains( "terrain_material", StringComparison.OrdinalIgnoreCase )
-		|| graphPath.Contains( "water", StringComparison.OrdinalIgnoreCase );
 
 	readonly Witcher3Mount _mount;
 	readonly object _cacheLock = new();
@@ -45,7 +25,7 @@ public sealed class RuntimeShaderBridge : IDisposable
 	ShaderMetaProbe.Cache? _cache;
 	Dictionary<string, List<ShaderMetaProbe.Rec>>? _recsByGraph;
 	Dictionary<(string Graph, uint Tag), ShaderMetaProbe.Rec>? _recByGraphTag;
-	bool _cacheLoadAttempted;
+	Task<bool>? _cacheLoadTask;
 	bool _disposed;
 
 	public RuntimeShaderBridge( Witcher3Mount mount )
@@ -69,9 +49,6 @@ public sealed class RuntimeShaderBridge : IDisposable
 			return 0;
 
 		var norm = NormPath( graphPath );
-		if ( ShouldRedirectToFallbackPbr( norm ) )
-			return FallbackPbrTag;
-
 		if ( !_recsByGraph.TryGetValue( norm, out var recs ) )
 			return 0;
 
@@ -89,46 +66,135 @@ public sealed class RuntimeShaderBridge : IDisposable
 
 	/// <summary>
 	/// Compiles (or loads from local <c>.shader_c</c> cache) the s&amp;box <see cref="Shader"/> for a Witcher 3 material graph and tag.
-	/// Runs DXIL disassembly + <see cref="ShaderGenerator"/> on a background thread and <see cref="Shader.CompileAsync"/> on the main thread.
+	/// Runs cache indexing + DXIL disassembly + <see cref="ShaderGenerator"/> on a background thread and <see cref="Shader.CompileAsync"/> on the main thread.
 	/// </summary>
-	public Task<Shader?> GetGraphShaderAsync( string graphPath, uint tag, bool needAlphaTest = false )
+	public async Task<Shader?> GetGraphShaderAsync( string graphPath, uint tag, bool needAlphaTest = false )
 	{
 		if ( _disposed || string.IsNullOrWhiteSpace( graphPath ) || tag == 0 )
-			return Task.FromResult<Shader?>( null );
+			return null;
 
 		// needAlphaTest is folded into the generated shader behind F_ALPHA_TEST from tag 0x4023 automatically.
 		_ = needAlphaTest;
 
-		if ( !EnsureCacheLoaded() || _cache is null || _recsByGraph is null || _recByGraphTag is null )
-			return Task.FromResult<Shader?>( null );
+		if ( _cache is null && !await EnsureCacheLoadedAsync().ConfigureAwait( false ) )
+			return null;
+
+		var cache = _cache;
+		var recsByGraph = _recsByGraph;
+		var recByGraphTag = _recByGraphTag;
+		if ( cache is null || recsByGraph is null || recByGraphTag is null )
+			return null;
 
 		var norm = NormPath( graphPath );
-		if ( ShouldRedirectToFallbackPbr( norm ) )
-			return GetFallbackPbrShaderAsync();
+		if ( !recByGraphTag.TryGetValue( (norm, tag), out var rec ) || !recsByGraph.TryGetValue( norm, out var recs ) )
+			return null;
 
+		var (shaderName, versionStamp) = BuildShaderCacheKey( rec, norm, recs );
+
+		var index = _mount.Index;
+		var tw3Root = _mount.InstallRoot;
+		var recPath = rec.Path;
+
+		return await _mount.Shaders.GetOrCompileAsync(
+			shaderName,
+			() => GenerateOnLargeStack( cache, index, recPath, tag, recs, tw3Root ),
+			versionStamp ).ConfigureAwait( false );
+	}
+
+	/// <summary>Returns the runtime-compiled fallback PBR shader (<c>engine\materials\graphs\pbr_std.w2mg</c>, tag <c>0x25</c>).</summary>
+	public Task<Shader?> GetFallbackPbrShaderAsync() => GetGraphShaderAsync( FallbackPbrGraph, FallbackPbrTag );
+
+	/// <summary>
+	/// Returns true when the indexed <c>shaderdx12_0.cache</c> contains a non-redirected colour record for (<paramref name="graphPath"/>, <paramref name="tag"/>).
+	/// Requires <see cref="EnsureCacheLoadedAsync"/> to have completed first.
+	/// </summary>
+	public bool HasGraphTag( string graphPath, uint tag )
+	{
+		if ( string.IsNullOrWhiteSpace( graphPath ) || tag == 0 || _recByGraphTag is null )
+			return false;
+
+		var norm = NormPath( graphPath );
+		return _recByGraphTag.ContainsKey( (norm, tag) );
+	}
+
+	/// <summary>
+	/// Resolves the logical <see cref="RuntimeShaderCache"/> key and version stamp for (<paramref name="graphPath"/>, <paramref name="tag"/>).
+	/// Requires <see cref="EnsureCacheLoadedAsync"/> to have completed first.
+	/// </summary>
+	public bool TryGetShaderCacheKey( string graphPath, uint tag, out string shaderName, out string versionStamp )
+	{
+		shaderName = string.Empty;
+		versionStamp = string.Empty;
+
+		if ( string.IsNullOrWhiteSpace( graphPath ) || tag == 0 || _recByGraphTag is null || _recsByGraph is null )
+			return false;
+
+		var norm = NormPath( graphPath );
 		if ( !_recByGraphTag.TryGetValue( (norm, tag), out var rec ) || !_recsByGraph.TryGetValue( norm, out var recs ) )
-			return Task.FromResult<Shader?>( null );
+			return false;
 
-		var shaderName = GenBaseName( rec.Path, tag );
+		(shaderName, versionStamp) = BuildShaderCacheKey( rec, norm, recs );
+		return true;
+	}
+
+	/// <summary>
+	/// Scans persisted <c>*.stamp</c> files in <paramref name="cacheDir"/> and returns the matching
+	/// (<c>GraphPath</c>, <c>Tag</c>) pairs present in <c>shaderdx12_0.cache</c>, skipping unsupported/redirected graphs.
+	/// </summary>
+	public List<(string GraphPath, uint Tag)> FindCachedGraphTags( string cacheDir )
+	{
+		var results = new List<(string GraphPath, uint Tag)>();
+		var recByGraphTag = _recByGraphTag;
+		if ( recByGraphTag is null || string.IsNullOrWhiteSpace( cacheDir ) || !System.IO.Directory.Exists( cacheDir ) )
+			return results;
+
+		var cachedNames = new HashSet<string>( StringComparer.OrdinalIgnoreCase );
+		try
+		{
+			foreach ( var stampPath in System.IO.Directory.EnumerateFiles( cacheDir, "tw3_gen_*.stamp" ) )
+			{
+				var stem = Path.GetFileNameWithoutExtension( stampPath );
+				if ( string.IsNullOrEmpty( stem ) )
+					continue;
+
+				var compiledPath = Path.Combine( cacheDir, stem + ".shader_c" );
+				if ( File.Exists( compiledPath ) )
+					cachedNames.Add( stem );
+			}
+		}
+		catch
+		{
+			return results;
+		}
+
+		if ( cachedNames.Count == 0 )
+			return results;
+
+		foreach ( var ((norm, tag), rec) in recByGraphTag )
+		{
+			var baseName = GenBaseName( rec.Path, tag );
+			if ( cachedNames.Contains( baseName ) )
+				results.Add( (rec.Path, tag) );
+		}
+
+		results.Sort( static ( a, b ) =>
+		{
+			var cmp = StringComparer.OrdinalIgnoreCase.Compare( a.GraphPath, b.GraphPath );
+			return cmp != 0 ? cmp : a.Tag.CompareTo( b.Tag );
+		} );
+		return results;
+	}
+
+	static (string ShaderName, string VersionStamp) BuildShaderCacheKey( ShaderMetaProbe.Rec rec, string norm, List<ShaderMetaProbe.Rec> recs )
+	{
+		var shaderName = GenBaseName( rec.Path, rec.Tag );
 		var dsKey = rec.Keys.Length > 4 ? rec.Keys[4] : 0UL;
 		var maskRec = FindRecord( recs, 0x4023u );
 		var maskPsKey = maskRec?.Keys[1] ?? 0UL;
 		var skySuffix = norm.Contains( "sky_layered", StringComparison.OrdinalIgnoreCase ) ? ":skyv2" : string.Empty;
 		var versionStamp = $"{GeneratorVersion}:{Hex( rec.Keys[1] )}:{Hex( rec.Keys[0] )}:{Hex( dsKey )}:{Hex( maskPsKey )}{skySuffix}";
-
-		var cache = _cache;
-		var index = _mount.Index;
-		var tw3Root = _mount.InstallRoot;
-		var recPath = rec.Path;
-
-		return _mount.Shaders.GetOrCompileAsync(
-			shaderName,
-			() => GenerateOnLargeStack( cache, index, recPath, tag, recs, tw3Root ),
-			versionStamp );
+		return (shaderName, versionStamp);
 	}
-
-	/// <summary>Returns the runtime-compiled fallback PBR shader (<c>engine\materials\graphs\pbr_std.w2mg</c>, tag <c>0x25</c>).</summary>
-	public Task<Shader?> GetFallbackPbrShaderAsync() => GetGraphShaderAsync( FallbackPbrGraph, FallbackPbrTag );
 
 	static string? GenerateOnLargeStack(
 		ShaderMetaProbe.Cache cache,
@@ -175,28 +241,28 @@ public sealed class RuntimeShaderBridge : IDisposable
 			return null;
 		}
 
-		if ( !IsExemptFromLineCap( graphPath ) )
-		{
-			var lineCount = CountLines( hlsl );
-			if ( lineCount > MaxNonExemptHlslLines )
-			{
-				Log.Warning( $"ShaderGen skipped oversized shader {graphPath} (0x{tag:X}): {lineCount} lines > {MaxNonExemptHlslLines} (avoiding vfx_vulkan.dll cold-compile stall)" );
-				return null;
-			}
-		}
-
 		return hlsl;
 	}
 
-	static int CountLines( string text )
+	/// <summary>
+	/// Asynchronously indexes <c>content\content0\shaderdx12_0.cache</c> on a background thread so callers never block the main thread.
+	/// Safe to call concurrently; shares a single in-flight indexing task across async and synchronous callers.
+	/// </summary>
+	public Task<bool> EnsureCacheLoadedAsync()
 	{
-		var lines = 1;
-		foreach ( var ch in text )
+		if ( _cache is not null )
+			return Task.FromResult( true );
+
+		lock ( _cacheLock )
 		{
-			if ( ch == '\n' )
-				lines++;
+			if ( _cache is not null )
+				return Task.FromResult( true );
+			if ( _disposed )
+				return Task.FromResult( false );
+
+			_cacheLoadTask ??= Task.Run( LoadCacheCore );
+			return _cacheLoadTask;
 		}
-		return lines;
 	}
 
 	bool EnsureCacheLoaded()
@@ -204,66 +270,68 @@ public sealed class RuntimeShaderBridge : IDisposable
 		if ( _cache is not null )
 			return true;
 
-		lock ( _cacheLock )
+		return EnsureCacheLoadedAsync().GetAwaiter().GetResult();
+	}
+
+	bool LoadCacheCore()
+	{
+		var root = _mount.InstallRoot;
+		if ( string.IsNullOrWhiteSpace( root ) )
 		{
-			if ( _cache is not null )
-				return true;
-			if ( _cacheLoadAttempted || _disposed )
-				return false;
+			Log.Warning( "Cannot open shaderdx12_0.cache: Witcher 3 install root is unknown." );
+			return false;
+		}
 
-			_cacheLoadAttempted = true;
-			var root = _mount.InstallRoot;
-			if ( string.IsNullOrWhiteSpace( root ) )
+		var cachePath = Path.Combine( root, "content", "content0", "shaderdx12_0.cache" );
+		if ( !File.Exists( cachePath ) )
+		{
+			Log.Warning( $"shaderdx12_0.cache not found at {cachePath}" );
+			return false;
+		}
+
+		try
+		{
+			var sw = Stopwatch.StartNew();
+			var cache = ShaderMetaProbe.Load( cachePath );
+			ShaderMetaProbe.Parse( cache );
+			if ( !string.IsNullOrEmpty( cache.Stop ) )
+				Log.Warning( $"shaderdx12_0.cache metadata parse stopped early: {cache.Stop}" );
+
+			var byGraph = new Dictionary<string, List<ShaderMetaProbe.Rec>>( StringComparer.OrdinalIgnoreCase );
+			var byGraphTag = new Dictionary<(string Graph, uint Tag), ShaderMetaProbe.Rec>();
+
+			foreach ( var rec in cache.Recs )
 			{
-				Log.Warning( "Cannot open shaderdx12_0.cache: Witcher 3 install root is unknown." );
-				return false;
-			}
+				var norm = NormPath( rec.Path );
+				if ( !byGraph.TryGetValue( norm, out var list ) )
+					byGraph[norm] = list = new List<ShaderMetaProbe.Rec>();
+				list.Add( rec );
 
-			var cachePath = Path.Combine( root, "content", "content0", "shaderdx12_0.cache" );
-			if ( !File.Exists( cachePath ) )
-			{
-				Log.Warning( $"shaderdx12_0.cache not found at {cachePath}" );
-				return false;
-			}
-
-			try
-			{
-				var sw = Stopwatch.StartNew();
-				var cache = ShaderMetaProbe.Load( cachePath );
-				ShaderMetaProbe.Parse( cache );
-				if ( !string.IsNullOrEmpty( cache.Stop ) )
-					Log.Warning( $"shaderdx12_0.cache metadata parse stopped early: {cache.Stop}" );
-
-				var byGraph = new Dictionary<string, List<ShaderMetaProbe.Rec>>( StringComparer.OrdinalIgnoreCase );
-				var byGraphTag = new Dictionary<(string Graph, uint Tag), ShaderMetaProbe.Rec>();
-
-				foreach ( var rec in cache.Recs )
+				if ( rec.Keys[1] != 0 )
 				{
-					var norm = NormPath( rec.Path );
-					if ( !byGraph.TryGetValue( norm, out var list ) )
-						byGraph[norm] = list = new List<ShaderMetaProbe.Rec>();
-					list.Add( rec );
-
-					if ( rec.Keys[1] != 0 )
-					{
-						var key = (norm, rec.Tag);
-						if ( !byGraphTag.TryGetValue( key, out var existing ) || rec.Offset < existing.Offset )
-							byGraphTag[key] = rec;
-					}
+					var key = (norm, rec.Tag);
+					if ( !byGraphTag.TryGetValue( key, out var existing ) || rec.Offset < existing.Offset )
+						byGraphTag[key] = rec;
 				}
+			}
+
+			lock ( _cacheLock )
+			{
+				if ( _disposed )
+					return false;
 
 				_recsByGraph = byGraph;
 				_recByGraphTag = byGraphTag;
 				_cache = cache;
+			}
 
-				Log.Info( $"Indexed shaderdx12_0.cache: {cache.Entries.Count} DXIL blobs, {cache.Recs.Count} records across {byGraph.Count} graphs in {sw.ElapsedMilliseconds} ms" );
-				return true;
-			}
-			catch ( Exception ex )
-			{
-				Log.Warning( $"Failed to open shaderdx12_0.cache: {ex.Message}" );
-				return false;
-			}
+			Log.Info( $"Indexed shaderdx12_0.cache: {cache.Entries.Count} DXIL blobs, {cache.Recs.Count} records across {byGraph.Count} graphs in {sw.ElapsedMilliseconds} ms" );
+			return true;
+		}
+		catch ( Exception ex )
+		{
+			Log.Warning( $"Failed to open shaderdx12_0.cache: {ex.Message}" );
+			return false;
 		}
 	}
 
@@ -272,6 +340,7 @@ public sealed class RuntimeShaderBridge : IDisposable
 		lock ( _cacheLock )
 		{
 			_disposed = true;
+			_cacheLoadTask = null;
 			_cache = null;
 			_recsByGraph = null;
 			_recByGraphTag = null;

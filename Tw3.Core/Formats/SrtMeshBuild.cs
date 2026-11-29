@@ -36,6 +36,8 @@ public sealed class SrtMeshPart
 	/// (the MikkTSpace convention; RED meshes are -1 except on mirrored UV islands, and the engine's Vertex default is -1). -1 where the triangles give no answer.
 	/// </summary>
 	public required float[] TangentSigns { get; init; }
+	/// <summary>Per-vertex SpeedTree ambient occlusion (0..1), or null when the state does not declare <see cref="SrtVertexProperty.AmbientOcclusion"/>.</summary>
+	public float[]? AmbientOcclusion { get; init; }
 	/// <summary>Triangle list, indices into this part's vertices.</summary>
 	public required int[] Indices { get; init; }
 }
@@ -134,6 +136,7 @@ public sealed class SrtMeshBuild
 				var uv = g.ReadProperty( dc, SrtVertexProperty.DiffuseTexCoords );
 				var corner = g.ReadProperty( dc, SrtVertexProperty.LeafCardCorner );
 				var hint = g.ReadProperty( dc, SrtVertexProperty.GeometryTypeHint );
+				var ao = g.ReadProperty( dc, SrtVertexProperty.AmbientOcclusion );
 				var hasCards = corner is not null && corner.Any( c => c.X != 0 || c.Y != 0 || c.Z != 0 );
 				var expand = hasCards && cards != SrtCardMode.Collapsed;
 				var copies = expand && cards == SrtCardMode.Cross ? 2 : 1;
@@ -143,6 +146,7 @@ public sealed class SrtMeshBuild
 				var normals = new Vector3[n * copies];
 				var tangents = new Vector3[n * copies];
 				var uvs = new Vector2[n * copies];
+				var aoValues = ao is not null ? new float[n * copies] : null;
 				for ( var copy = 0; copy < copies; copy++ )
 				{
 					for ( var v = 0; v < n; v++ )
@@ -169,6 +173,8 @@ public sealed class SrtMeshBuild
 						normals[i] = nv;
 						tangents[i] = tv;
 						uvs[i] = uv is null ? Vector2.Zero : new Vector2( uv[v].X, uv[v].Y );
+						if ( aoValues is not null )
+							aoValues[i] = Math.Clamp( ao![v].X, 0f, 1f );
 						min = Vector3.Min( min, p );
 						max = Vector3.Max( max, p );
 						if ( copy == 0 && ( p.X < g.BoundsMin.X - 0.01f || p.Y < g.BoundsMin.Y - 0.01f || p.Z < g.BoundsMin.Z - 0.01f || p.X > g.BoundsMax.X + 0.01f || p.Y > g.BoundsMax.Y + 0.01f || p.Z > g.BoundsMax.Z + 0.01f ) )
@@ -199,6 +205,7 @@ public sealed class SrtMeshBuild
 					Tangents = tangents,
 					Uvs = uvs,
 					TangentSigns = signs,
+					AmbientOcclusion = aoValues,
 					Indices = indices,
 				} );
 			}

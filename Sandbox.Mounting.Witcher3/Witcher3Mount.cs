@@ -356,6 +356,9 @@ public class Witcher3Mount : BaseGameMount
 		// Runtime-compiled water, sky, and cloud materials: mount://witcher3/materials/water/*, mount://witcher3/materials/sky/*.
 		SkyMaterialData.Register( context );
 
+		// Non-blocking async shader prewarming: mount://witcher3/data/prewarm/<world>.json and core.json.
+		ShaderPrewarmLoader.Register( context );
+
 		// Clip data per animation set: mount://witcher3/clips/<set>.clips, binary (docs\CLIPDATA.md).
 		if ( Has( groups, "anim" ) )
 		{
@@ -402,6 +405,56 @@ public class Witcher3Mount : BaseGameMount
 	/// <summary>Console variable enabling resource load tracing to <c>%TEMP%\tw3_loads.txt</c>.</summary>
 	[ConVar( "witcher3_trace", Help = "Log every Witcher 3 resource load to %TEMP%\\tw3_loads.txt." )]
 	public static bool TraceLoads { get; set; } = false;
+
+	internal const string IdleShaderProgress = "idle|0|0|0|0|0|";
+	static int _prewarmActive;
+
+	/// <summary>
+	/// Live shader prewarm and runtime compilation progress readable from whitelisted game code via
+	/// <c>ConsoleSystem.GetValue("witcher3_shader_progress", "")</c>.
+	/// Format: <c>{state}|{done}|{total}|{cached}|{compiled}|{failed}|{currentShader}</c>.
+	/// </summary>
+	[ConVar( "witcher3_shader_progress", Help = "Live Witcher 3 shader prewarm/compile progress: state|done|total|cached|compiled|failed|currentShader" )]
+	public static string ShaderProgress { get; set; } = IdleShaderProgress;
+
+	/// <summary>True while an explicit <see cref="ShaderPrewarmLoader"/> run is actively driving <see cref="ShaderProgress"/>.</summary>
+	internal static bool IsPrewarming => Volatile.Read( ref _prewarmActive ) > 0;
+
+	internal static void EnterPrewarm() => Interlocked.Increment( ref _prewarmActive );
+
+	internal static void ExitPrewarm() => Interlocked.Decrement( ref _prewarmActive );
+
+	internal static void SetShaderProgress( string state, int done, int total, int cached, int compiled, int failed, string currentShader )
+	{
+		var clean = string.IsNullOrEmpty( currentShader )
+			? string.Empty
+			: currentShader.Replace( '|', '_' ).Replace( '\r', ' ' ).Replace( '\n', ' ' ).Trim();
+		ShaderProgress = $"{state}|{done}|{total}|{cached}|{compiled}|{failed}|{clean}";
+	}
+
+	/// <summary>Prints current shader prewarm progress, cached/compiled/failed counts, and active shader.</summary>
+	[ConCmd( "witcher3_prewarm_status", Help = "Print Witcher 3 shader prewarm progress, cached/compiled/failed counts, and current shader." )]
+	public static void PrewarmStatusCommand()
+	{
+		var raw = ShaderProgress ?? IdleShaderProgress;
+		var parts = raw.Split( '|' );
+		var state = parts.Length > 0 ? parts[0] : "idle";
+		var done = parts.Length > 1 ? parts[1] : "0";
+		var total = parts.Length > 2 ? parts[2] : "0";
+		var cached = parts.Length > 3 ? parts[3] : "0";
+		var compiled = parts.Length > 4 ? parts[4] : "0";
+		var failed = parts.Length > 5 ? parts[5] : "0";
+		var current = parts.Length > 6 ? parts[6] : string.Empty;
+
+		var shaders = _activeInstance?._shaders;
+		var cacheSummary = shaders is not null
+			? $" | sessionCache: tracked={shaders.TrackedCount}, cached={shaders.CachedCount}, compiled={shaders.CompiledCount}, failed={shaders.FailedCount}"
+			: string.Empty;
+
+		StaticLog.Info(
+			$"[witcher3_prewarm_status] state={state} progress={done}/{total} " +
+			$"cached={cached} compiled={compiled} failed={failed} current={(string.IsNullOrEmpty( current ) ? "(none)" : current)}{cacheSummary}" );
+	}
 
 	/// <summary>Prints Witcher 3 mount status, cache counts, active switches, and DXC disassembler availability.</summary>
 	[ConCmd( "witcher3_status", Help = "Print Witcher 3 mount status, caches, and DXC disassembler availability." )]
@@ -610,6 +663,9 @@ public class Witcher3Mount : BaseGameMount
 	{
 		_activeInstance = null;
 		_mountElapsedMs = 0;
+		Interlocked.Exchange( ref _prewarmActive, 0 );
+		ShaderProgress = IdleShaderProgress;
+		ShaderPrewarmLoader.Shutdown();
 
 		_shaderBridge?.Dispose();
 		_shaderBridge = null;

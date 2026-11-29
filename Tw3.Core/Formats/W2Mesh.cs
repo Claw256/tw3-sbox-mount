@@ -40,6 +40,10 @@ public sealed class MeshGeometry
 	/// shaders read it, so the mount follows the data. Null for position-only chunks.
 	/// </summary>
 	public float[]? TangentSigns { get; init; }
+	/// <summary>Stream 3 (when present): four RGBA8 bytes per vertex (COLOR0 vertex colour).</summary>
+	public byte[]? Colors { get; init; }
+	/// <summary>Stream 3 (when present): second UV channel (UV1).</summary>
+	public Vector2[]? Uvs1 { get; init; }
 }
 
 /// <summary>
@@ -132,7 +136,7 @@ public sealed class W2Mesh
 			for ( var i = 0; i < count; i++ )
 			{
 				var e = bytes.AsSpan( start + i * EntrySize, EntrySize );
-				var off = new[] { (int)BinaryPrimitives.ReadUInt32LittleEndian( e[2..] ), (int)BinaryPrimitives.ReadUInt32LittleEndian( e[6..] ), (int)BinaryPrimitives.ReadUInt32LittleEndian( e[10..] ) };
+				var off = new[] { (int)BinaryPrimitives.ReadUInt32LittleEndian( e[2..] ), (int)BinaryPrimitives.ReadUInt32LittleEndian( e[6..] ), (int)BinaryPrimitives.ReadUInt32LittleEndian( e[10..] ), (int)BinaryPrimitives.ReadUInt32LittleEndian( e[14..] ) };
 				var flags = BinaryPrimitives.ReadUInt16BigEndian( e[35..] );
 				// Shadow-only entries come after all real chunks and have only a position stream.
 				if ( off[1] == 0 && off[2] == 0 )
@@ -325,13 +329,33 @@ public sealed class W2Mesh
 			}
 		}
 
+		byte[]? colors = null;
+		Vector2[]? uv1 = null;
+		if ( !chunk.IsShadowOnly && chunk.StreamOffsets.Length > 3 && chunk.StreamOffsets[3] > 0 && chunk.StreamOffsets[3] + n * 8 <= buffer.Length )
+		{
+			colors = new byte[n * 4];
+			uv1 = new Vector2[n];
+			var extAt = chunk.StreamOffsets[3];
+			for ( var i = 0; i < n; i++ )
+			{
+				var ext = buffer.AsSpan( extAt + i * 8, 8 );
+				colors[i * 4] = ext[0];
+				colors[i * 4 + 1] = ext[1];
+				colors[i * 4 + 2] = ext[2];
+				colors[i * 4 + 3] = ext[3];
+				uv1[i] = new Vector2(
+					(float)BitConverter.UInt16BitsToHalf( BinaryPrimitives.ReadUInt16LittleEndian( ext[4..] ) ),
+					(float)BitConverter.UInt16BitsToHalf( BinaryPrimitives.ReadUInt16LittleEndian( ext[6..] ) ) );
+			}
+		}
+
 		var idx = new int[chunk.IndexCount];
 		var idxAt = IndexBufferOffset + chunk.IndexByteOffset;
 		for ( var i = 0; i < idx.Length; i++ )
 			idx[i] = BinaryPrimitives.ReadUInt16LittleEndian( buffer.AsSpan( idxAt + i * 2 ) );
 
 		var repaired = RepairNormals( pos, nrm, idx, chunk.IsShadowOnly );
-		return new MeshGeometry { Positions = pos, Uvs = uv, Normals = nrm, Tangents = tan, Indices = idx, RepairedNormals = repaired, BoneIndices = boneIds, BoneWeights = boneWeights, TangentSigns = tangentSigns };
+		return new MeshGeometry { Positions = pos, Uvs = uv, Normals = nrm, Tangents = tan, Indices = idx, RepairedNormals = repaired, BoneIndices = boneIds, BoneWeights = boneWeights, TangentSigns = tangentSigns, Colors = colors, Uvs1 = uv1 };
 	}
 
 	/// <summary>

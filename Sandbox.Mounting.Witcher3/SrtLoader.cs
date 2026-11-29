@@ -99,9 +99,10 @@ class SrtLoader( BundleEntry file ) : ResourceLoader<Witcher3Mount>
 		{
 			m.Set( "g_t_Diffuse", LoadTexture( diffusePath ) ?? Texture.White );
 			m.Set( "g_t_Normal", LoadTexture( normalPath ) ?? FlatNormal );
-			m.Set( "g_fl_VarianceOffset", 0f );
+			m.Set( "g_fl_VarianceOffset", 1f );
 			m.Set( "g_fl_wetness_switch", 0f );
 			m.Set( "g_v_VarianceColor", new Vector4( 0.5f, 0.5f, 0.5f, 1f ) );
+			m.Set( "g_fl_VertexAoStrength", 1f );
 		}
 		else
 		{
@@ -139,7 +140,7 @@ class SrtLoader( BundleEntry file ) : ResourceLoader<Witcher3Mount>
 
 		var srtPath = BundleIndex.NormalizePath( file.Name );
 		var geometry = SrtTree.Parse( file.Bundle.Read( file ) ).ReadGeometry();
-		var cards = Witcher3Mount.Switch( "nosrtcards" ) ? SrtCardMode.Collapsed : Witcher3Mount.Switch( "srtcrosscards" ) ? SrtCardMode.Cross : SrtCardMode.Plane;
+		var cards = Witcher3Mount.Switch( "nosrtcards" ) ? SrtCardMode.Collapsed : Witcher3Mount.Switch( "srtplanecards" ) ? SrtCardMode.Plane : SrtCardMode.Cross;
 		var tree = SrtMeshBuild.Build( geometry, srtPath, cards );
 		var lodCount = Witcher3Mount.Switch( "onelod" ) ? 1 : tree.LodCount;
 		var swap = Witcher3Mount.Switch( "srtswapwinding" );
@@ -168,6 +169,11 @@ class SrtLoader( BundleEntry file ) : ResourceLoader<Witcher3Mount>
 				var t = ConvertDirection( part.Tangents[i] );
 				vertices[i] = new Vertex( MeshLoader.Convert( part.Positions[i] ), ConvertDirection( part.Normals[i] ), t, new Vector4( part.Uvs[i].X, part.Uvs[i].Y, 0, 0 ) );
 				vertices[i].Tangent = new Vector4( t.x, t.y, t.z, part.TangentSigns[i] );
+				if ( part.AmbientOcclusion is not null )
+				{
+					var aoByte = (byte)Math.Clamp( (int)MathF.Round( part.AmbientOcclusion[i] * 255f ), 0, 255 );
+					vertices[i].Color = new Color32( aoByte, aoByte, aoByte, 255 );
+				}
 				partLow = Vector3.Min( partLow, vertices[i].Position );
 				partHigh = Vector3.Max( partHigh, vertices[i].Position );
 			}

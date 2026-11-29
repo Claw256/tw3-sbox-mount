@@ -38,6 +38,28 @@ public sealed class RuntimeShaderCache : IDisposable
 	/// <summary>Total number of unique shader keys tracked in this session.</summary>
 	public int TrackedCount => _tasks.Count;
 
+	/// <summary>Returns true if <paramref name="name"/> is already loaded and valid in the in-memory session cache.</summary>
+	public bool IsCachedInMemory( string name )
+	{
+		if ( string.IsNullOrWhiteSpace( name ) )
+			return false;
+
+		var key = NormalizeName( name );
+		return _tasks.TryGetValue( key, out var task ) && task.IsCompletedSuccessfully && task.Result is { IsValid: true };
+	}
+
+	/// <summary>Returns true if a valid persisted <c>.shader_c</c> with matching <paramref name="versionStamp"/> exists on disk.</summary>
+	public bool HasValidDiskCache( string name, string versionStamp )
+	{
+		if ( !_isMountedAssetCache || string.IsNullOrWhiteSpace( name ) )
+			return false;
+
+		var key = NormalizeName( name );
+		var cachedShaderFile = Path.Combine( _cacheDir, $"{key}.shader_c" );
+		var stampFile = Path.Combine( _cacheDir, $"{key}.stamp" );
+		return HasValidDiskCache( cachedShaderFile, stampFile, versionStamp ?? string.Empty );
+	}
+
 	public RuntimeShaderCache()
 	{
 		(_cacheDir, _isMountedAssetCache, _sboxRoot) = ResolveCacheDirectory();
@@ -98,6 +120,7 @@ public sealed class RuntimeShaderCache : IDisposable
 		if ( HasValidFailedSentinel( failedFile, versionStamp ) )
 		{
 			Interlocked.Increment( ref _failedCount );
+			PublishOnDemandProgress( name, compiling: false );
 			return null;
 		}
 
@@ -113,6 +136,7 @@ public sealed class RuntimeShaderCache : IDisposable
 				if ( loaded is { IsValid: true } )
 				{
 					Interlocked.Increment( ref _cachedHits );
+					PublishOnDemandProgress( name, compiling: false );
 					return loaded;
 				}
 			}
@@ -121,6 +145,8 @@ public sealed class RuntimeShaderCache : IDisposable
 				Log.Warning( $"Cached shader load failed for '{name}', recompiling: {ex.Message}" );
 			}
 		}
+
+		PublishOnDemandProgress( name, compiling: true );
 
 		// 2. Cache miss: generate HLSL on a background thread
 		string? hlsl;
@@ -133,6 +159,7 @@ public sealed class RuntimeShaderCache : IDisposable
 			Interlocked.Increment( ref _failedCount );
 			WriteFailedSentinel( failedFile, versionStamp, $"HLSL generation failed: {ex.Message}" );
 			Log.Warning( $"HLSL generation failed for '{name}': {ex.Message}" );
+			PublishOnDemandProgress( name, compiling: false );
 			return null;
 		}
 
@@ -141,6 +168,7 @@ public sealed class RuntimeShaderCache : IDisposable
 			Interlocked.Increment( ref _failedCount );
 			WriteFailedSentinel( failedFile, versionStamp, "empty HLSL source" );
 			Log.Warning( $"HLSL generator returned empty source for '{name}'" );
+			PublishOnDemandProgress( name, compiling: false );
 			return null;
 		}
 
@@ -148,6 +176,8 @@ public sealed class RuntimeShaderCache : IDisposable
 		await _compileGate.WaitAsync().ConfigureAwait( false );
 		try
 		{
+			PublishOnDemandProgress( name, compiling: true );
+
 			if ( !ThreadSafe.IsMainThread )
 				await GameTask.MainThread();
 
@@ -205,7 +235,49 @@ public sealed class RuntimeShaderCache : IDisposable
 		finally
 		{
 			_compileGate.Release();
+			PublishOnDemandProgress( name, compiling: false );
 		}
+	}
+
+	void PublishOnDemandProgress( string shaderName, bool compiling )
+	{
+		if ( Witcher3Mount.IsPrewarming )
+			return;
+
+		var cached = CachedCount;
+		var compiled = CompiledCount;
+		var failed = FailedCount;
+		var done = cached + compiled + failed;
+		var total = Math.Max( TrackedCount, done );
+
+		if ( compiling )
+		{
+			Witcher3Mount.SetShaderProgress( "compiling", done, total, cached, compiled, failed, ShortDisplayName( shaderName ) );
+		}
+		else if ( done >= total )
+		{
+			Witcher3Mount.SetShaderProgress( "done", done, total, cached, compiled, failed, "ready" );
+		}
+		else
+		{
+			Witcher3Mount.SetShaderProgress( "compiling", done, total, cached, compiled, failed, ShortDisplayName( shaderName ) );
+		}
+	}
+
+	static string ShortDisplayName( string name )
+	{
+		if ( string.IsNullOrEmpty( name ) )
+			return string.Empty;
+
+		const string genPrefix = "tw3_gen_";
+		if ( name.StartsWith( genPrefix, StringComparison.OrdinalIgnoreCase ) )
+			name = name[genPrefix.Length..];
+
+		const string engineGraphs = "engine_materials_graphs_";
+		if ( name.StartsWith( engineGraphs, StringComparison.OrdinalIgnoreCase ) )
+			name = name[engineGraphs.Length..];
+
+		return name;
 	}
 
 	static bool HasValidFailedSentinel( string failedFile, string versionStamp )

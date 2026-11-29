@@ -62,12 +62,15 @@ internal static class ShaderTextWriter
 		var tg = m.Targets.Where( t => t.Name.StartsWith( "SV_Target" ) ).ToList();
 		var t0 = tg.FirstOrDefault( t => t.Name == "SV_Target0" );
 		var t1 = tg.FirstOrDefault( t => t.Name == "SV_Target1" );
+		var t2 = tg.FirstOrDefault( t => t.Name == "SV_Target2" );
 		if ( t0 is null ) { res.Status = "failed"; res.Error = "pixel shader writes no SV_Target0 (depth / shadow permutation)"; return null; }
 		bool gbuf = fam == 5 && t1 is not null && tg.Count >= 3 && t0.W[0] is not null && t1.W[0] is not null && t1.W[3] is not null;
 		// Skin, hair, and eye graphs (pbr_skin, pbr_hair, pbr_hair_moving, pbr_eye) are forward-lit in REDengine:
 		// their 0x25 GBuffer pass only writes best-fit world normal to SV_Target0, (0, 0, 0, materialId) to SV_Target1, and velocity to SV_Target2.
 		static bool IsZeroConst( ExprNode? n ) => n is not null && n.K == "c" && n.V == 0.0;
 		bool normalOnlyGbuf = gbuf && IsZeroConst( t1!.W[0] ) && IsZeroConst( t1.W[1] ) && IsZeroConst( t1.W[2] );
+		bool hasSpecF0 = gbuf && !normalOnlyGbuf && t2 is not null && t2.W[0] is not null && t2.W[1] is not null && t2.W[2] is not null;
+		bool hasTranslucency = gbuf && !normalOnlyGbuf && t0.W[3] is not null;
 		bool unlitSky = !gbuf && IsUnlitSkyGraph( m.Graph );
 		bool isSkyBox = unlitSky && m.Graph.Replace( '\\', '/' ).Contains( "sky_layered", StringComparison.OrdinalIgnoreCase );
 		bool additive = m.Mode == "RBM_Addtive";
@@ -79,6 +82,7 @@ internal static class ShaderTextWriter
 		var features = new List<string>();
 		var sb = new StringBuilder();   // MainPs assignments
 		bool colourFallback = false;
+		bool alphaFallback = false;
 
 		// discards that depend on the LOD dither, clip sphere or other non-material data are dropped (docs section 7); the rest is the alpha test
 		var keptIdx = GenFilterDiscards( m );
@@ -106,16 +110,20 @@ internal static class ShaderTextWriter
 			else
 			{
 				for ( int k = 0; k < 3; k++ ) { roots.Add( t0.W[k]! ); strict.Add( t0.W[k]! ); }
+				if ( hasTranslucency ) { roots.Add( t0.W[3]! ); strict.Add( t0.W[3]! ); }
 				for ( int k = 0; k < 3; k++ ) roots.Add( t1!.W[k]! );
 				roots.Add( t1!.W[3]! ); strict.Add( t1.W[3]! );
+				if ( hasSpecF0 )
+					for ( int k = 0; k < 3; k++ ) { roots.Add( t2!.W[k]! ); strict.Add( t2.W[k]! ); }
 			}
 		}
 		else
 		{
 			rgb = new List<ExprNode> { t0.W[0]!, t0.W[1]!, t0.W[2]! };
 			colourFallback = !additive && !unlitSky && HlslEmitter.HasOpaque( rgb, m.Ps );
+			alphaFallback = !additive && !unlitSky && HlslEmitter.HasOpaque( new[] { t0.W[3]! }, m.Ps );
 			if ( !colourFallback ) { roots.AddRange( rgb ); strict.AddRange( rgb ); }
-			roots.Add( t0.W[3]! ); strict.Add( t0.W[3]! );
+			if ( !alphaFallback ) { roots.Add( t0.W[3]! ); strict.Add( t0.W[3]! ); }
 		}
 		roots.AddRange( keptDiscards ); strict.AddRange( keptDiscards );
 		em.Strict = Walk( strict ).ToHashSet();
@@ -180,22 +188,83 @@ internal static class ShaderTextWriter
 		}
 		else if ( gbuf )
 		{
-			res.Notes.Add( "GBuffer pass: RT0.rgb -> Albedo (pow 2.2); RT1.xyz -> m.Normal (the traced expression already applies the tangent frame, so it is a world normal in the RED frame, taken back to the engine axes); RT1.w is the game lighting pass's ROUGHNESS (docs/SHADER_LIGHTING.md, verified against the game's lighting shader) -> m.Roughness = saturate( RT1.w ); RT0.w translucency and RT2 specular colour have no s&box equivalent (ignored); RT3 velocity ignored" );
+			res.Notes.Add( "GBuffer pass: RT0.rgb -> Albedo (pow 2.2); RT0.w -> m.Transmission; RT1.xyz -> m.Normal (the traced expression already applies the tangent frame, so it is a world normal in the RED frame, taken back to the engine axes); RT1.w -> m.Roughness = saturate( RT1.w ); RT2.rgb -> Specular F0 (pow 2.2) deriving m.Metalness & metallic Albedo; RT3 velocity ignored" );
 			sb.Append( $"\t\tfloat3 vAlbedoGamma = float3( {E( t0.W[0]! )}, {E( t0.W[1]! )}, {E( t0.W[2]! )} );\n" );
+			if ( hasTranslucency )
+				sb.Append( $"\t\tfloat flTranslucency = {E( t0.W[3]! )};\n" );
 			sb.Append( $"\t\t// RT1.xyz is best-fit encoded ( 0.5 * n / max|n| * LUT + 0.5 ): the LUT only scales the vector, the direction is what matters\n" );
 			sb.Append( $"\t\tfloat3 vNormalRed = float3( {E( t1!.W[0]! )}, {E( t1.W[1]! )}, {E( t1.W[2]! )} ) * 2.0 - 1.0;\n" );
 			sb.Append( $"\t\tfloat flRoughness = {E( t1.W[3]! )};\n" );
+			if ( hasSpecF0 )
+				sb.Append( $"\t\tfloat3 vSpecF0Gamma = float3( {E( t2!.W[0]! )}, {E( t2.W[1]! )}, {E( t2.W[2]! )} );\n" );
 			sb.Append( "\t\tfloat3 vNormalWsOut = Tw3FromRed( vNormalRed );\n" );
 			guarded.Append( "\t\tm.Albedo = pow( saturate( vAlbedoGamma ), 2.2 );\n" );
+			if ( hasSpecF0 )
+			{
+				guarded.Append( "\t\tfloat3 vSpecF0 = pow( saturate( vSpecF0Gamma ), 2.2 );\n" );
+				guarded.Append( "\t\tfloat flMaxF0 = max( vSpecF0.r, max( vSpecF0.g, vSpecF0.b ) );\n" );
+				guarded.Append( "\t\tm.Metalness = smoothstep( 0.06, 0.25, flMaxF0 );\n" );
+				guarded.Append( "\t\tm.Albedo = lerp( m.Albedo, vSpecF0, m.Metalness );\n" );
+			}
+			else
+			{
+				guarded.Append( "\t\tm.Metalness = 0;\n" );
+			}
 			guarded.Append( "\t\tm.Normal = vNormalWsOut / max( length( vNormalWsOut ), 0.00001 );\n" );
 			guarded.Append( "\t\tm.TextureCoords = i.vTextureCoords.xy;\n" );
 			guarded.Append( "\t\tm.Roughness = saturate( flRoughness );\n" );
-			guarded.Append( "\t\tm.Metalness = 0;\n\t\tm.AmbientOcclusion = 1;\n\t\tm.TintMask = 1;\n\t\tm.Opacity = 1;\n\t\tm.Emission = 0;\n\t\tm.Transmission = 0;\n" );
+			bool isPbrStd = m.Graph.Replace( '\\', '/' ).EndsWith( "engine/materials/graphs/pbr_std.w2mg", StringComparison.OrdinalIgnoreCase );
+			if ( isPbrStd )
+			{
+				em.InputDecls["g_fl_VertexAoStrength"] = "float g_fl_VertexAoStrength < Default( 0.0 ); Range( 0, 1 ); UiGroup( \"Material\" ); >;";
+				guarded.Append( "\t\tm.AmbientOcclusion = lerp( 1.0, i.vVertexColor.r, saturate( g_fl_VertexAoStrength ) );\n" );
+			}
+			else
+			{
+				guarded.Append( "\t\tm.AmbientOcclusion = 1;\n" );
+			}
+			guarded.Append( "\t\tm.TintMask = 1;\n\t\tm.Opacity = 1;\n\t\tm.Emission = 0;\n" );
+			guarded.Append( hasTranslucency ? "\t\tm.Transmission = saturate( flTranslucency );\n" : "\t\tm.Transmission = 0;\n" );
 		}
 		else
 		{
 			if ( blend ) { features.Add( "F_TRANSLUCENT" ); if ( additive ) features.Add( "F_ADDITIVE_BLEND" ); }
-			sb.Append( $"\t\tfloat flAlphaOut = {E( t0.W[3]! )};\n" );
+			if ( !alphaFallback )
+			{
+				sb.Append( $"\t\tfloat flAlphaOut = {E( t0.W[3]! )};\n" );
+			}
+			else
+			{
+				var diffuseAlpha = m.Nm.TexNames.Values.FirstOrDefault( v => v.Equals( "Diffuse", StringComparison.OrdinalIgnoreCase ) )
+					?? m.Nm.TexNames.Values.FirstOrDefault( v => v.Contains( "diffuse", StringComparison.OrdinalIgnoreCase ) || v.Contains( "color", StringComparison.OrdinalIgnoreCase ) );
+				var opacityParam = m.Nm.RowNames.Values.FirstOrDefault( v => v.Equals( "Opacity", StringComparison.OrdinalIgnoreCase ) )
+					?? m.Params.Keys.FirstOrDefault( k => m.Params[k].Kind == 's' && k.Equals( "Opacity", StringComparison.OrdinalIgnoreCase ) );
+				string alphaExpr = "1.0";
+				if ( diffuseAlpha is not null )
+				{
+					var san = GenSanitize( diffuseAlpha );
+					if ( !em.TexDecls.ContainsKey( "g_t_" + san ) )
+						em.TexDecls["g_t_" + san] = $"CreateInputTexture2D( Tw3_{san}, Linear, 8, \"None\", \"_color\", \",0/,0/0\", Default4( 0.50, 0.50, 0.50, 1.00 ) );\n\tTexture2D g_t_{san} < Channel( RGBA, Box( Tw3_{san} ), Linear ); OutputFormat( DXT5 ); SrgbRead( false ); >;";
+					alphaExpr = $"Tex2DS( g_t_{san}, g_sSampler0, i.vTextureCoords.xy ).a";
+				}
+				if ( opacityParam is not null )
+				{
+					var opSan = "g_fl_" + GenSanitize( opacityParam );
+					if ( !em.InputDecls.ContainsKey( opSan ) )
+					{
+						var def = m.Params.TryGetValue( opacityParam, out var gp ) && gp.Default.Length > 0 ? gp.Default[0] : 1.0;
+						em.InputDecls[opSan] = $"float {opSan} < Default( {GenNum( def, 'f' )} ); Range( -1000, 1000 ); UiGroup( \"Material\" ); >;";
+					}
+					alphaExpr = diffuseAlpha is not null ? $"min( {alphaExpr}, {opSan} )" : opSan;
+				}
+				if ( !em.InputDecls.ContainsKey( "g_vFxTint" ) )
+					em.InputDecls["g_vFxTint"] = "float4 g_vFxTint < Default4( 1, 1, 1, 1 ); UiGroup( \"Tw3 globals\" ); >;   // cb2[2]: per-draw FX colour and opacity";
+				var alphaDesc = diffuseAlpha is null
+					? ( opacityParam is null ? "1.0" : $"'{opacityParam}'" )
+					: ( opacityParam is null ? $"'{diffuseAlpha}'.a" : $"min( '{diffuseAlpha}'.a, '{opacityParam}' )" );
+				em.Approx.Add( $"alpha expression depends on lighting terms the tracer cannot resolve (loops / dynamic constant buffers): replaced by {alphaDesc} * g_vFxTint.w" );
+				sb.Append( $"\t\tfloat flAlphaOut = saturate( {alphaExpr} * g_vFxTint.w );\n" );
+			}
 			if ( additive )
 			{
 				sb.Append( $"\t\tfloat3 vColourOut = float3( {E( t0.W[0]! )}, {E( t0.W[1]! )}, {E( t0.W[2]! )} );\n" );
@@ -255,6 +324,7 @@ internal static class ShaderTextWriter
 		if ( em.Need.Contains( "tangent" ) ) pro.Append( "\t\tfloat3 vTangentRed = Tw3ToRed( i.vTangentUWs );\n" );
 		if ( em.Need.Contains( "bitangent" ) ) pro.Append( "\t\tfloat3 vBitangentRed = Tw3ToRed( i.vTangentVWs );\n" );
 		if ( em.Need.Contains( "viewz" ) ) pro.Append( "\t\tfloat flViewZ = Depth::Linearize( Depth::Normalize( i.vPositionSs.z ), i.vPositionSs.xy ) * 0.0254;\n" );
+		if ( em.Need.Contains( "frontface" ) ) pro.Append( "\t\tbool bIsFrontFace = true;\n\t\t#if ( S_RENDER_BACKFACES )\n\t\t\tbIsFrontFace = i.face;\n\t\t#endif\n" );
 		if ( em.UsesSceneZ ) pro.Append( "\t\tfloat flSceneZ = Depth::GetLinear( i.vPositionSs.xy ) * 0.0254;\n" );
 		foreach ( var reg in em.TexDimRegs )
 		{
@@ -283,8 +353,15 @@ internal static class ShaderTextWriter
 			shader.Append( "VS\n{\n\t#include \"common/vertex.hlsl\"\n\n\tPixelInput MainVs( VertexInput v )\n\t{\n\t\tPixelInput i = ProcessVertex( v );\n\t\treturn FinalizeVertex( i );\n\t}\n}\n\n" );
 		}
 		shader.Append( "PS\n{\n" );
-		shader.Append( "\tStaticCombo( S_ALPHA_TEST, F_ALPHA_TEST, Sys( ALL ) );\n\tStaticCombo( S_TRANSLUCENT, F_TRANSLUCENT, Sys( ALL ) );\n\tStaticCombo( S_ADDITIVE_BLEND, F_ADDITIVE_BLEND, Sys( ALL ) );\n\tStaticCombo( S_RENDER_BACKFACES, F_RENDER_BACKFACES, Sys( ALL ) );\n\n" );
-		shader.Append( "\t#include \"common/pixel.hlsl\"\n\n" );
+		bool hasAlphaTest = keptDiscards.Count > 0 || maskKept.Count > 0;
+		bool hasTranslucent = !gbuf && !isSkyBox;
+		bool hasAdditive = !gbuf && !unlitSky && additive;
+		bool hasBackfaces = ( !unlitSky && ( flags.TwoSided || gbuf ) ) || em.Need.Contains( "frontface" );
+		if ( hasAlphaTest ) shader.Append( "\tStaticCombo( S_ALPHA_TEST, F_ALPHA_TEST, Sys( ALL ) );\n" );
+		if ( hasTranslucent ) shader.Append( "\tStaticCombo( S_TRANSLUCENT, F_TRANSLUCENT, Sys( ALL ) );\n" );
+		if ( hasAdditive ) shader.Append( "\tStaticCombo( S_ADDITIVE_BLEND, F_ADDITIVE_BLEND, Sys( ALL ) );\n" );
+		if ( hasBackfaces ) shader.Append( "\tStaticCombo( S_RENDER_BACKFACES, F_RENDER_BACKFACES, Sys( ALL ) );\n" );
+		shader.Append( "\n\t#include \"common/pixel.hlsl\"\n\n" );
 		if ( isSkyBox )
 		{
 			shader.Append( "\tRenderState( DepthWriteEnable, false );\n" );
@@ -337,8 +414,8 @@ internal static class ShaderTextWriter
 		res.Notes.Add( "ops: " + string.Join( " ", res.OpsSeen ) );
 		if ( !gbuf )
 		{
-			res.AlphaExact = !GenLeavesApproximate( m, new[] { t0.W[3]! } );
-			res.ColourExact = additive || !colourFallback ? !GenLeavesApproximate( m, new[] { t0.W[0]!, t0.W[1]!, t0.W[2]! } ) : false;
+			res.AlphaExact = !alphaFallback && !GenLeavesApproximate( m, new[] { t0.W[3]! } );
+			res.ColourExact = ( additive || !colourFallback ) && !GenLeavesApproximate( m, new[] { t0.W[0]!, t0.W[1]!, t0.W[2]! } );
 			res.Notes.Add( $"alpha expression exact: {res.AlphaExact}; colour expression exact: {res.ColourExact}" );
 		}
 		res.Status = em.Approx.Count == 0 && ( mem is null || mem.Approx.Count == 0 ) ? "complete" : "partial";

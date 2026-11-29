@@ -181,7 +181,7 @@ internal sealed class HlslEmitter
 		InterpsUsed.Add( $"{n.S}.{"xyzw"[comp]} = {s.Desc}" );
 		if ( s.Need.Length > 0 ) Need.Add( s.Need );
 		if ( !s.Mapped ) { Unmapped.Add( $"{n.S}.{"xyzw"[comp]}: {s.Desc}" ); Approx.Add( $"interpolant {n.S}.{"xyzw"[comp]} unmapped: {s.Desc}" ); }
-		if ( s.Kind == "frontFace" ) return n.T == 'i' ? "1" : "1.0";
+		if ( s.Kind == "frontFace" ) return n.T == 'i' ? "( bIsFrontFace ? 1 : 0 )" : "( bIsFrontFace ? 1.0 : 0.0 )";
 		string e = s.Hlsl;
 		if ( n.T == 'i' && ( s.Kind == "const" ) ) return e;
 		return e;

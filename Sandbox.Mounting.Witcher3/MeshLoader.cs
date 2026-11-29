@@ -23,7 +23,8 @@ class MeshLoader( BundleEntry file ) : ResourceLoader<Witcher3Mount>
 		[VertexLayout.Position] public Vector3 Position;
 		[VertexLayout.Normal] public Vector3 Normal;
 		[VertexLayout.Tangent] public Vector4 Tangent;
-		[VertexLayout.TexCoord] public Vector2 TexCoord;
+		[VertexLayout.TexCoord] public Vector4 TexCoord;
+		[VertexLayout.Color] public Color32 Color;
 		[VertexLayout.BlendIndices] public Color32 BlendIndices;
 		[VertexLayout.BlendWeight] public Color32 BlendWeights;
 	}
@@ -104,10 +105,13 @@ class MeshLoader( BundleEntry file ) : ResourceLoader<Witcher3Mount>
 					for ( var i = 0; i < vertices.Length; i++ )
 					{
 						var t = ConvertDirection( geometry.Tangents[i] );
-						vertices[i] = new Vertex( Convert( geometry.Positions[i] ), ConvertDirection( geometry.Normals[i] ), t, new Vector4( geometry.Uvs[i].X, geometry.Uvs[i].Y, 0, 0 ) );
+						var uv1 = geometry.Uvs1 is not null ? geometry.Uvs1[i] : default;
+						vertices[i] = new Vertex( Convert( geometry.Positions[i] ), ConvertDirection( geometry.Normals[i] ), t, new Vector4( geometry.Uvs[i].X, geometry.Uvs[i].Y, uv1.X, uv1.Y ) );
 						// The Vertex constructor gives every vertex a bitangent sign of -1; vertices on a mirrored UV island carry +1 in the data (W2Mesh TangentSigns).
 						if ( useTangentSigns )
 							vertices[i].Tangent = new Vector4( t.x, t.y, t.z, geometry.TangentSigns![i] );
+						if ( geometry.Colors is not null )
+							vertices[i].Color = new Color32( geometry.Colors[i * 4], geometry.Colors[i * 4 + 1], geometry.Colors[i * 4 + 2], geometry.Colors[i * 4 + 3] );
 						low = Vector3.Min( low, vertices[i].Position );
 						high = Vector3.Max( high, vertices[i].Position );
 					}
@@ -136,7 +140,9 @@ class MeshLoader( BundleEntry file ) : ResourceLoader<Witcher3Mount>
 								ids[k] = boneWeights[i * 4 + k] > 0 && id < skeleton.MeshBoneToBone.Length ? (byte)skeleton.MeshBoneToBone[id] : (byte)0;
 							}
 
-							skinned[i] = new SkinnedVertex { Position = vertices[i].Position, Normal = vertices[i].Normal, Tangent = new Vector4( ConvertDirection( geometry.Tangents[i] ), useTangentSigns ? geometry.TangentSigns![i] : 1 ), TexCoord = new Vector2( geometry.Uvs[i].X, geometry.Uvs[i].Y ), BlendIndices = new Color32( ids[0], ids[1], ids[2], ids[3] ), BlendWeights = PackWeights( boneWeights.AsSpan( i * 4, 4 ) ) };
+							var uv1 = geometry.Uvs1 is not null ? geometry.Uvs1[i] : default;
+							var color = geometry.Colors is not null ? new Color32( geometry.Colors[i * 4], geometry.Colors[i * 4 + 1], geometry.Colors[i * 4 + 2], geometry.Colors[i * 4 + 3] ) : Color32.White;
+							skinned[i] = new SkinnedVertex { Position = vertices[i].Position, Normal = vertices[i].Normal, Tangent = new Vector4( ConvertDirection( geometry.Tangents[i] ), useTangentSigns ? geometry.TangentSigns![i] : 1 ), TexCoord = new Vector4( geometry.Uvs[i].X, geometry.Uvs[i].Y, uv1.X, uv1.Y ), Color = color, BlendIndices = new Color32( ids[0], ids[1], ids[2], ids[3] ), BlendWeights = PackWeights( boneWeights.AsSpan( i * 4, 4 ) ) };
 						}
 
 						engineMesh.CreateVertexBuffer( skinned.Length, skinned.AsSpan() );
@@ -532,7 +538,7 @@ static class MeshMaterials
 		{
 			pbrMat.Set( "g_t_Diffuse", macro );
 			pbrMat.Set( "g_t_Normal", FlatNormal );
-			pbrMat.Set( "g_fl_VarianceOffset", 0f );
+			pbrMat.Set( "g_fl_VarianceOffset", 1f );
 			pbrMat.Set( "g_fl_wetness_switch", 0f );
 			pbrMat.Set( "g_v_VarianceColor", new Vector4( 0.5f, 0.5f, 0.5f, 1f ) );
 			return pbrMat;

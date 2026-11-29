@@ -45,7 +45,7 @@ internal sealed class ShaderModel
 		if ( psName.StartsWith( "SV_Position" ) )
 			s = new InterpolantSemantic { Kind = "svPosition", Hlsl = "i.vPositionSs." + "xyzw"[comp], Desc = "SV_Position " + "xyzw"[comp], Mapped = true };
 		else if ( psName.StartsWith( "SV_IsFrontFace" ) )
-			s = new InterpolantSemantic { Kind = "frontFace", Hlsl = "1", Desc = "SV_IsFrontFace: treated as front-facing (back-face reflection not applied)", Mapped = true };
+			s = new InterpolantSemantic { Kind = "frontFace", Hlsl = "( bIsFrontFace ? 1 : 0 )", Desc = "SV_IsFrontFace (i.face when S_RENDER_BACKFACES, else true)", Mapped = true, Need = "frontface" };
 		else if ( VsOut.TryGetValue( (psName, comp), out var n ) ) s = HasDs ? ClassifyDs( psName, comp, n ) : ClassifyVs( n );
 		else s = new InterpolantSemantic { Kind = "unknown", Desc = "no vertex output " + psName + "." + "xyzw"[comp] + ": default 0", Mapped = false };
 		return cache[(psName, comp)] = s;

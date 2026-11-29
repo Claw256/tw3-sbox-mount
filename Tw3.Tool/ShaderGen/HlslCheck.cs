@@ -135,7 +135,7 @@ struct ShadingModelStandard
 		{
 			var line = raw.TrimEnd( '\r' );
 			var t = line.TrimStart();
-			if ( t.StartsWith( "StaticCombo(" ) || t.StartsWith( "CreateInputTexture2D(" ) || t.StartsWith( "CreateInputTextureCube(" ) || t.StartsWith( "RenderState(" ) || t.StartsWith( "#include" ) )
+			if ( t.StartsWith( "StaticCombo(" ) || t.StartsWith( "CreateInputTexture2D(" ) || t.StartsWith( "CreateInputTextureCube(" ) || t.StartsWith( "RenderState(" ) || t.StartsWith( "BoolAttribute(" ) || t.StartsWith( "#include" ) )
 				continue;
 			// Attribute block of a global declaration: "float g_x < Default( 1 ); ... >;" -> "float g_x;"
 			line = Regex.Replace( line, @"^(\s*(?:Texture2DArray|Texture2D|TextureCube|SamplerState|float[1-4]?|int|uint|bool)\s+g_\w+)\s*<.*>\s*;", "$1;" );
