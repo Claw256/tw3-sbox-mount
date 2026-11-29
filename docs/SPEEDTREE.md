@@ -121,22 +121,19 @@ The billboard quad geometry itself is not in the file (SpeedTree builds it from 
 - Every LOD of the file is a model LOD (`AddMesh( mesh, lod )`); one engine mesh per draw call. LOD start distances (`WithLodDistance`): LOD k >= 1 starts at
   H + (L - H)(k - 1)/(n - 1) metres, H and L the first two header distances (high- and low-detail 3D). **Assumed**; the engine picks LODs by screen size anyway (ENGINE_NOTES).
   Beyond the billboard distances the game swaps to billboards; the mount draws the last 3D LOD at every distance (billboards are not built).
-- Vertices: position, normal, tangent and diffuse texcoords from the declaration, positions and directions through `MeshLoader.Convert` ((y, -x, z), positions x 39.37).
+- Vertices: position, normal, tangent, diffuse texcoords, and `SrtVertexProperty.AmbientOcclusion` (present in all 4,044 draw calls; unpacked into vertex colour and weighted by `g_fl_VertexAoStrength`) from the declaration, positions and directions through `MeshLoader.Convert` ((y, -x, z), positions x 39.37).
   Texcoords are used as stored (top-left origin like `.w2mesh`; the `srt-mesh` OBJ writes 1 - v for OBJ's convention).
 - **Bitangent sign** (the SpeedTree vertex has none): per vertex the sign of dot( cross( N, T ), dP/dv ) summed over its triangles (MikkTSpace convention, -1 where undecided).
   `srt-build-sweep`: bark/solid parts -1 on 97% of 893,867 vertices (the RED-mesh and engine default), leaf parts +1 on 43% of 1,440,960 (bent normals, cards). Whether the
   engine's green-channel convention matches the SpeedTree normal maps is **not verified**.
 - **Winding:** not swapped (SpeedTree triangles are counter-clockwise around the outward normal, see above; the axis change is a rotation; the terrain, also counter-clockwise, draws unswapped).
   `srtswapwinding` flips every triangle.
-- **Materials:** one per distinct (diffuse, normal, leaf) in the model (every draw call has its own render state: 4,044 states for 4,044 draw calls), on `tw3_standard`
-  (`g_tColor` = layer 0, `g_tNormal` = layer 1, both `<srt folder>/<file>` in texture.cache, looked up case-insensitively and loaded by their registered spelling; a flat normal
-  when layer 1 is empty, 14 states). Roughness fixed at 0.8 (what the normal map's alpha holds is unknown). Formats: diffuse BC7 1,936 / BC1 1,798 / BC3 310; normal BC7 3,609 / BC1 315 / BC3 106.
+- **Materials:** one per distinct (diffuse, normal, leaf) in the model (every draw call has its own render state: 4,044 states for 4,044 draw calls), using runtime-compiled TW3 DXIL SpeedTree shaders (`g_fl_VarianceOffset = 1f`, `g_fl_VertexAoStrength` for per-vertex AO; diffuse = layer 0, normal = layer 1, both `<srt folder>/<file>` in `texture.cache`, looked up case-insensitively and loaded by their registered spelling; a flat normal when layer 1 is empty, 14 states). Formats: diffuse BC7 1,936 / BC1 1,798 / BC3 310; normal BC7 3,609 / BC1 315 / BC3 106.
 - **Leaf rule** (alpha test cutoff 0.33 and `F_RENDER_BACKFACES`): the draw call has non-zero leaf-card corners, or more than half its vertices have GeometryTypeHint 1, or its state is
   described "Atlas". 2,620 of 4,044 draw calls; no render state is used by both leaf and solid draw calls. Some hint-1 draw calls use bark textures (fronds: 56 states described
   'bark', 24 'Bark_big', ...); they get alpha test too (harmless if their diffuse alpha is opaque; **not checked**). The cutoff is **assumed** (the render state's undecoded bytes
   may hold the real one). Switches: `srtnoalphatest`, `srtcutoff=N` (percent).
-- **Leaf cards** (400 draw calls): static quads with the stand-in offset (0, -x, y) of the corner, i.e. facing tree +X (**assumed**, the game turns them to the camera);
-  `srtcrosscards` adds a copy turned 90 degrees about Z (offset (x, 0, y), normals and tangents turned too: +112,676 triangles over all files), `nosrtcards` leaves them collapsed.
+- **Leaf cards** (400 draw calls): **`SrtCardMode.Cross` is the default** — each card emits crossed static quads at offset `(0, -x, y)` and rotated 90 degrees about Z `(x, 0, y)` (normals and tangents turned too: +112,676 triangles over all files) so canopies hold volume from all angles; `SrtCardMode.Plane` (single plane) and `nosrtcards` (collapsed) remain available as overrides.
   With either expansion no vertex leaves the header bounds (0 of 2.33 M), which fits the corner magnitudes but does not prove the axes.
 - **Collision:** the file's collision objects (226 files: 266 capsules, 22 spheres where both centres coincide; radius 0..10.17 m), converted like the vertices, radius x 39.37,
   as `AddCollisionCapsule` / `AddCollisionSphere`; objects with radius 0 are skipped. `nosrtcollision` (or `nocollision`) turns it off.
